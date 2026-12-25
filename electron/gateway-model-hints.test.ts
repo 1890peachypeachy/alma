@@ -52,6 +52,10 @@ describe('applyGatewayModelHints', () => {
         expect(applyGatewayModelHints({}, { id: 'x', supports_reasoning: true, context_length: 200_000 })).toEqual({ reasoning: true, contextWindow: 200_000 });
     });
 
+    it('reads vLLM/SGLang max_model_len as contextWindow', () => {
+        expect(applyGatewayModelHints({}, { id: 'GLM-5.3-Flash-EXL3', max_model_len: 262_144 })).toEqual({ contextWindow: 262_144 });
+    });
+
     it('takes a gateway\'s service tiers, as ids or Codex-style objects (Fast)', () => {
         expect(applyGatewayModelHints({}, { id: 'auto/gpt-6.2-astra', service_tiers: [{ id: 'priority', name: 'Fast' }, 'priority', 'flex'] })).toEqual({
             serviceTiers: ['priority', 'flex'],

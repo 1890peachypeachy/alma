@@ -208,7 +208,7 @@ func applyGatewayModelHints(base *jsonx.Object, item *jsonx.Object, magpie bool)
 	}
 	levels := levelsOf(raw)
 	reasoning := base.Val("reasoning") == true || item.Val("reasoning") == true || item.Val("supports_reasoning") == true || len(levels) > 0
-	cw, hasCW := positive(item.Val("context_window"), item.Val("context_length"), item.Val("max_input_tokens"), item.Val("max_context_length"))
+	cw, hasCW := positive(item.Val("context_window"), item.Val("context_length"), item.Val("max_input_tokens"), item.Val("max_context_length"), item.Val("max_model_len"))
 	mo, hasMO := positive(item.Val("max_output_tokens"), item.Val("max_completion_tokens"))
 	out := base.Clone()
 	if reasoning {

@@ -34,6 +34,14 @@ func TestApplyGatewayLimits(t *testing.T) {
 	if applyGatewayLimits(stored, parseJSON(t, `[{"id":"a"},{"id":"b","context_window":-1}]`).([]any), false) != nil {
 		t.Fatal("limits without positive numbers changed something")
 	}
+	// vLLM / SGLang /v1/models reports context length as max_model_len.
+	vllmStored := parseJSON(t, `[{"id":"GLM-5.3-Flash-EXL3","name":"GLM-5.3-Flash-EXL3","capabilities":{"contextWindow":131072,"reasoning":true}}]`).([]any)
+	vllmItems := parseJSON(t, `[{"id":"GLM-5.3-Flash-EXL3","max_model_len":262144}]`).([]any)
+	vllmGot := applyGatewayLimits(vllmStored, vllmItems, false)
+	vllmWant := `[{"id":"GLM-5.3-Flash-EXL3","name":"GLM-5.3-Flash-EXL3","capabilities":{"contextWindow":262144,"reasoning":true}}]`
+	if jsonx.MarshalString(vllmGot) != vllmWant {
+		t.Fatalf("vllm max_model_len: got %s, want %s", jsonx.MarshalString(vllmGot), vllmWant)
+	}
 }
 
 // A model stored before service_tiers were read gets the Fast tier.

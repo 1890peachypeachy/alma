@@ -75,7 +75,7 @@ func applyGatewayLimits(stored []any, items []any, apiFormats bool) []any {
 		if item == nil {
 			continue
 		}
-		cw, hasCW := positive(item.Val("context_window"), item.Val("context_length"), item.Val("max_input_tokens"), item.Val("max_context_length"))
+		cw, hasCW := positive(item.Val("context_window"), item.Val("context_length"), item.Val("max_input_tokens"), item.Val("max_context_length"), item.Val("max_model_len"))
 		mo, hasMO := positive(item.Val("max_output_tokens"), item.Val("max_completion_tokens"))
 		var caps *jsonx.Object
 		switch c := model.Val("capabilities").(type) {

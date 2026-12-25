@@ -48,7 +48,7 @@ export function applyGatewayLimits(stored: StoredProviderModel[], items: unknown
     const next = stored.map(model => {
         const item = model && typeof model.id === 'string' ? byId.get(model.id) : undefined;
         if (!item) return model;
-        const contextWindow = positive(item.context_window, item.context_length, item.max_input_tokens, item.max_context_length);
+        const contextWindow = positive(item.context_window, item.context_length, item.max_input_tokens, item.max_context_length, item.max_model_len);
         const maxOutputTokens = positive(item.max_output_tokens, item.max_completion_tokens);
         const caps = { ...(model.capabilities || {}) };
         let modelChanged = false;

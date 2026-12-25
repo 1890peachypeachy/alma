@@ -152,7 +152,7 @@ export function applyGatewayModelHints(base: ModelCapabilities, item: unknown, o
     if (opts?.magpie || isMagpieItem(m)) base = magpieToolAndVisionHints(base, m);
     const levels = levelsOf(m.supported_reasoning_levels ?? m.reasoning_levels);
     const reasoning = base.reasoning === true || m.reasoning === true || m.supports_reasoning === true || levels.length > 0;
-    const contextWindow = positive(m.context_window, m.context_length, m.max_input_tokens, m.max_context_length);
+    const contextWindow = positive(m.context_window, m.context_length, m.max_input_tokens, m.max_context_length, m.max_model_len);
     const maxOutputTokens = positive(m.max_output_tokens, m.max_completion_tokens);
     // 'priority' puts Fast in the composer (Discord: Lifesign).
     const serviceTiers = tiersOf(m.service_tiers);

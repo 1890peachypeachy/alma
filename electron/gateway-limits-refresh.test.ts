@@ -60,6 +60,8 @@ describe('applyGatewayLimits', () => {
     it('fills in a window a model was stored without', () => {
         const next = applyGatewayLimits([{ id: 'm', name: 'm' }], [{ id: 'm', context_length: 400_000 }]);
         expect(next?.[0].capabilities).toEqual({ contextWindow: 400_000 });
+        const vllmNext = applyGatewayLimits([{ id: 'v', name: 'v', capabilities: { contextWindow: 131_072 } }], [{ id: 'v', max_model_len: 262_144 }]);
+        expect(vllmNext?.[0].capabilities).toEqual({ contextWindow: 262_144 });
     });
 
     it('ignores nonsense values', () => {
