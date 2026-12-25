@@ -127,6 +127,9 @@ func roomLoopState(log []RoomLine) (sinceHuman, distinct int) {
 func roomLineLabel(l RoomLine) string {
 	switch l.Kind {
 	case "human":
+		if l.Name != "" {
+			return l.Name
+		}
 		return "Owner (User)"
 	case "system":
 		return "Room"

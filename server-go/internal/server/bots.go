@@ -1298,7 +1298,15 @@ func (h *serverBotHost) RoomLog(ctx context.Context, threadID string, limit int)
 			if line.Kind == "bot" && line.BotID == "" {
 				line.BotID, line.Name, line.Slug = bots.DefaultBotID, "Alma", "alma"
 			}
-		} else if role != "user" {
+		} else if role == "user" {
+			if sp, ok := jsonx.AsObject(md.Val("senderProfile")); ok && sp != nil {
+				if lbl, _ := sp.Val("label").(string); lbl != "" {
+					line.Name = lbl
+				} else if nm, _ := sp.Val("name").(string); nm != "" {
+					line.Name = nm + " (User)"
+				}
+			}
+		} else {
 			continue
 		}
 		out = append(out, line)

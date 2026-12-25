@@ -63,6 +63,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/yetone/alma/server-go/internal/deviceprofiles"
 	"github.com/yetone/alma/server-go/internal/jsonx"
 	"github.com/yetone/alma/server-go/internal/nodebridge"
 	"github.com/yetone/alma/server-go/internal/router"
@@ -428,6 +429,11 @@ func (s *Service) onMessage(c *wshub.Client, msg []byte) {
 	s.mu.Unlock()
 	if !ok {
 		return
+	}
+	if c != nil && c.Request != nil {
+		if prof := deviceprofiles.ForRequest(c.Request); prof != nil {
+			msg = deviceprofiles.InjectFrameSender(msg, prof, c.Request.Header.Get(deviceprofiles.DeviceHeader))
+		}
 	}
 	s.stopSubagentsOf(msg)
 	if s.OnRoomSend != nil && s.OnRoomSend(msg) {

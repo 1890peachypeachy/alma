@@ -49,6 +49,7 @@ import (
 
 	"github.com/yetone/alma/server-go/internal/botlane"
 	"github.com/yetone/alma/server-go/internal/dbrow"
+	"github.com/yetone/alma/server-go/internal/deviceprofiles"
 	"github.com/yetone/alma/server-go/internal/httpx"
 	"github.com/yetone/alma/server-go/internal/jsonx"
 	"github.com/yetone/alma/server-go/internal/lazyre"
@@ -517,6 +518,18 @@ func (s *Service) list(w http.ResponseWriter, r *http.Request, _ []byte, _ bool)
 		if err != nil {
 			return httpx.ErrDefer
 		}
+		if prof := deviceprofiles.ForRequest(r); prof.HasThreadFilter() {
+			filtered := make([]any, 0, len(rows))
+			for _, v := range rows {
+				t := v.(*jsonx.Object)
+				tid, _ := t.Val("id").(string)
+				title, _ := t.Val("title").(string)
+				if prof.AllowsThread(tid, title) {
+					filtered = append(filtered, t)
+				}
+			}
+			rows = filtered
+		}
 		httpx.JSON(w, r, 200, rows)
 		return nil
 	}
@@ -558,6 +571,13 @@ func (s *Service) list(w http.ResponseWriter, r *http.Request, _ []byte, _ bool)
 			// includeCron=true (alma threads --cron): the cron-run threads
 			// too, so a plugin can find their ids (Discord: Lutra.x).
 			if !cron || q["includeCron"] == "true" {
+				if prof := deviceprofiles.ForRequest(r); prof.HasThreadFilter() {
+					tid, _ := t.Val("id").(string)
+					title, _ := t.Val("title").(string)
+					if !prof.AllowsThread(tid, title) {
+						continue
+					}
+				}
 				out = append(out, t)
 			}
 		}

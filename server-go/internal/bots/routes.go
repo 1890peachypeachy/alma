@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/yetone/alma/server-go/internal/deviceprofiles"
 	"github.com/yetone/alma/server-go/internal/httpx"
 	"github.com/yetone/alma/server-go/internal/router"
 )
@@ -190,6 +191,15 @@ func Register(reg *router.Registry, deps RoutesDeps) {
 			} else {
 				list[i].Groups = []BotGroupMembership{}
 			}
+		}
+		if prof := deviceprofiles.ForRequest(r); prof.HasBotFilter() {
+			filtered := make([]BotProfile, 0, len(list))
+			for _, b := range list {
+				if prof.AllowsBotSlug(b.Slug) {
+					filtered = append(filtered, b)
+				}
+			}
+			list = filtered
 		}
 		httpx.JSON(w, r, http.StatusOK, map[string]any{
 			"bots":      list,
@@ -697,6 +707,15 @@ func Register(reg *router.Registry, deps RoutesDeps) {
 		list, err := o.ListRooms(r.Context())
 		if err != nil {
 			return writeErr(w, r, err)
+		}
+		if prof := deviceprofiles.ForRequest(r); prof.HasThreadFilter() {
+			filtered := make([]BotRoomSummary, 0, len(list))
+			for _, rm := range list {
+				if prof.AllowsThread(rm.ThreadID, rm.Title) {
+					filtered = append(filtered, rm)
+				}
+			}
+			list = filtered
 		}
 		httpx.JSON(w, r, http.StatusOK, map[string]any{"rooms": list})
 		return nil
