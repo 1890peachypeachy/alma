@@ -27,6 +27,7 @@ func TestProfilesResolutionAndFiltering(t *testing.T) {
       "fullName": "Dr. Anna Huang",
       "gbrainSlug": "people/anna-huang",
       "devices": ["dev-anna"],
+      "remoteIps": ["100.82.105.34", "192.168.1.92"],
       "allowedThreadIds": ["th-anna-1"],
       "allowedTitlePrefixes": ["Anna "],
       "allowedBotSlugs": ["astrid", "freud"]
@@ -56,6 +57,12 @@ func TestProfilesResolutionAndFiltering(t *testing.T) {
 	}
 	if !anna.AllowsBotSlug("astrid") || !anna.AllowsBotSlug("Freud") || anna.AllowsBotSlug("spark") {
 		t.Fatal("unexpected bot slug filtering for Anna")
+	}
+	// Anna's Desktop Remote Access resolves via X-Alma-Remote-IP.
+	reqAnnaMac := httptest.NewRequest(http.MethodGet, "/api/threads", nil)
+	reqAnnaMac.Header.Set(RemoteIPHeader, "100.82.105.34")
+	if got := ForRequest(reqAnnaMac); got == nil || got.Name != "Anna" || !got.HasThreadFilter() {
+		t.Fatalf("expected Anna profile via RemoteIP, got %#v", got)
 	}
 	if got := anna.RoomLabel(); got != "Anna (Dr. Anna Huang, people/anna-huang)" {
 		t.Fatalf("unexpected room label: %q", got)

@@ -22,7 +22,10 @@ import (
 	"time"
 )
 
-const DeviceHeader = "X-Alma-Device"
+const (
+	DeviceHeader   = "X-Alma-Device"
+	RemoteIPHeader = "X-Alma-Remote-IP"
+)
 
 // Profile describes one person and their paired devices / visibility scope.
 type Profile struct {
@@ -31,6 +34,7 @@ type Profile struct {
 	FullName             string   `json:"fullName,omitempty"`
 	GBrainSlug           string   `json:"gbrainSlug,omitempty"`
 	Devices              []string `json:"devices,omitempty"`
+	RemoteIPs            []string `json:"remoteIps,omitempty"`
 	AllowedThreadIDs     []string `json:"allowedThreadIds,omitempty"`
 	AllowedTitlePrefixes []string `json:"allowedTitlePrefixes,omitempty"`
 	AllowedBotSlugs      []string `json:"allowedBotSlugs,omitempty"`
@@ -49,6 +53,7 @@ type cacheState struct {
 	exists  bool
 	cfg     *Config
 	byDev   map[string]*Profile
+	byIP    map[string]*Profile
 }
 
 var cache cacheState
@@ -66,10 +71,10 @@ func ConfigPath() string {
 	return filepath.Join(home, ".config", "alma", "device-profiles.json")
 }
 
-func load() (*Config, map[string]*Profile) {
+func load() (*Config, map[string]*Profile, map[string]*Profile) {
 	p := ConfigPath()
 	if p == "" {
-		return nil, nil
+		return nil, nil, nil
 	}
 	st, err := os.Stat(p)
 	if err != nil {
@@ -78,26 +83,28 @@ func load() (*Config, map[string]*Profile) {
 		cache.exists = false
 		cache.cfg = nil
 		cache.byDev = nil
+		cache.byIP = nil
 		cache.mu.Unlock()
-		return nil, nil
+		return nil, nil, nil
 	}
 	cache.mu.RLock()
 	if cache.exists && cache.path == p && cache.modTime.Equal(st.ModTime()) {
-		cfg, byDev := cache.cfg, cache.byDev
+		cfg, byDev, byIP := cache.cfg, cache.byDev, cache.byIP
 		cache.mu.RUnlock()
-		return cfg, byDev
+		return cfg, byDev, byIP
 	}
 	cache.mu.RUnlock()
 
 	raw, err := os.ReadFile(p)
 	if err != nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	var cfg Config
 	if err := json.Unmarshal(raw, &cfg); err != nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	byDev := make(map[string]*Profile)
+	byIP := make(map[string]*Profile)
 	for id, prof := range cfg.Profiles {
 		if prof == nil {
 			continue
@@ -108,6 +115,11 @@ func load() (*Config, map[string]*Profile) {
 				byDev[d] = prof
 			}
 		}
+		for _, ip := range prof.RemoteIPs {
+			if s := strings.TrimSpace(ip); s != "" {
+				byIP[s] = prof
+			}
+		}
 	}
 
 	cache.mu.Lock()
@@ -116,14 +128,15 @@ func load() (*Config, map[string]*Profile) {
 	cache.exists = true
 	cache.cfg = &cfg
 	cache.byDev = byDev
+	cache.byIP = byIP
 	cache.mu.Unlock()
-	return &cfg, byDev
+	return &cfg, byDev, byIP
 }
 
 // ForDevice returns the profile for deviceID, or the configured defaultProfile
 // when deviceID is empty/unknown. Returns nil when no config file exists.
 func ForDevice(deviceID string) *Profile {
-	cfg, byDev := load()
+	cfg, byDev, _ := load()
 	if cfg == nil {
 		return nil
 	}
@@ -138,12 +151,30 @@ func ForDevice(deviceID string) *Profile {
 	return nil
 }
 
-// ForRequest extracts X-Alma-Device from r and resolves its profile.
+// ForRequest extracts X-Alma-Device (and falls back to X-Alma-Remote-IP for
+// Desktop Remote Access clients) from r and resolves its profile.
 func ForRequest(r *http.Request) *Profile {
 	if r == nil {
 		return nil
 	}
-	return ForDevice(r.Header.Get(DeviceHeader))
+	cfg, byDev, byIP := load()
+	if cfg == nil {
+		return nil
+	}
+	if d := strings.TrimSpace(r.Header.Get(DeviceHeader)); d != "" {
+		if p, ok := byDev[d]; ok {
+			return p
+		}
+	}
+	if ip := strings.TrimSpace(r.Header.Get(RemoteIPHeader)); ip != "" {
+		if p, ok := byIP[ip]; ok {
+			return p
+		}
+	}
+	if cfg.DefaultProfile != "" {
+		return cfg.Profiles[cfg.DefaultProfile]
+	}
+	return nil
 }
 
 // HasThreadFilter reports whether p restricts visible threads/rooms.

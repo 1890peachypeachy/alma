@@ -801,6 +801,7 @@ func (l *LanDirect) onConnection(ws *websocket.Conn, from string) {
 		LocalAddr: l.cfg.LocalAddr,
 		Host:      lanHost{Host: l.cfg.Host, l: l},
 		Phone:     true,
+		RemoteIP:  from,
 		Send: func(data []byte, text bool) {
 			typ := websocket.MessageBinary
 			if text {

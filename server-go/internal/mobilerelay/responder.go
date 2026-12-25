@@ -59,9 +59,10 @@ type ResponderConfig struct {
 	LocalAddr string
 	Host      Host
 	// Phone: requests carry PhoneProofHeader (ClientConfig.Phone).
-	Phone   bool
-	Retired bool
-	Send    func(data []byte, text bool)
+	Phone    bool
+	Retired  bool
+	RemoteIP string
+	Send     func(data []byte, text bool)
 	// Warn logs a line to the relay log (nil: nowhere).
 	Warn func(msg string)
 	// Drain returns once the relay socket has room.
@@ -374,6 +375,9 @@ func (r *Responder) openHTTPRequestLocked(req *jsonx.Object) func() {
 		path = "undefined"
 	}
 	headers := requestHeaders(req.Val("headers"))
+	if r.cfg.RemoteIP != "" {
+		headers.Set("X-Alma-Remote-IP", r.cfg.RemoteIP)
+	}
 	wantsGzip := headers.Get(GzipRequestHeader) == "1"
 	headers.Del(GzipRequestHeader)
 	wantsETag := os.Getenv("ALMA_NO_RELAY_ETAG") != "1" && (method == "GET" || method == "HEAD") &&
@@ -578,7 +582,11 @@ func (r *Responder) openSocket(id, path string) {
 				ws, resp, err = r.cfg.Host.HandoffWS(s.ctx, path)
 			}
 		} else {
-			ws, resp, err = websocket.Dial(s.ctx, "ws://"+r.cfg.LocalAddr+path, nil)
+			var dialOpts *websocket.DialOptions
+			if r.cfg.RemoteIP != "" {
+				dialOpts = &websocket.DialOptions{HTTPHeader: http.Header{"X-Alma-Remote-IP": {r.cfg.RemoteIP}}}
+			}
+			ws, resp, err = websocket.Dial(s.ctx, "ws://"+r.cfg.LocalAddr+path, dialOpts)
 		}
 		r.mu.Lock()
 		if r.localSockets[id] != s {
