@@ -42,7 +42,6 @@ import (
 	"time"
 
 	"github.com/yetone/alma/server-go/internal/genreg"
-	"github.com/yetone/alma/server-go/internal/deviceprofiles"
 	"github.com/yetone/alma/server-go/internal/jsonx"
 	"github.com/yetone/alma/server-go/internal/nodebridge"
 	"github.com/yetone/alma/server-go/internal/turnprep"
@@ -663,7 +662,6 @@ const goalClientID = "go-goal"
 // (Node's threadBusy); sent = false and busy = false = TURNS off or Node not
 // reached (nothing ran: the caller falls back).
 func (s *Service) StartTurn(threadID string, frame []byte) (claimID string, sent, busy bool) {
-	frame = deviceprofiles.ApplyFrameFailover(frame)
 	id, ok := s.ClaimIdle(threadID)
 	if !ok {
 		return "", false, s.ctl != nil && threadID != ""
