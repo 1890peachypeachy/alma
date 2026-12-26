@@ -969,6 +969,22 @@ func (h *hubSession) confirmStarted(pane string, sent any) error {
 		"Look at that chat (`alma herdr read --pane "+pane+"`): the task may still be sitting in its input box")
 }
 
+// lateStartMS is how long a just-opened agent may take to begin on a message
+// its input box still held.
+const lateStartMS = 20_000
+
+func (h *hubSession) startsLate(pane string) bool {
+	for waited := 0; ; waited += 250 {
+		if st := h.paneStatus(pane); st == "working" || st == "blocked" {
+			return true
+		}
+		if waited >= lateStartMS {
+			return false
+		}
+		h.taskSleep(250)
+	}
+}
+
 func (h *hubSession) prompt(target, pane, text string, waitReady bool) error {
 	for waited := 0; ; waited += 500 {
 		if waitReady {
@@ -1006,6 +1022,12 @@ func (h *hubSession) prompt(target, pane, text string, waitReady bool) error {
 		}
 		if e.isCode("agent_blocked") {
 			return rpcErr("agent_blocked", "that chat is waiting on the user; answer it first, or open a new chat")
+		}
+		// A new Codex keeps the message in its box until it has finished
+		// starting, past the time the Enter is watched for, and then begins
+		// on it: a task told as not sent was done with nobody following it.
+		if waitReady && e.isCode("not_submitted") && h.startsLate(pane) {
+			return nil
 		}
 		return e
 	}

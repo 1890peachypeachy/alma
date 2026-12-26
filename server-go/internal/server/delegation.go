@@ -124,13 +124,17 @@ func delegationText(b localworker.Bot) string {
 	if err != nil || !c.Covers(b) {
 		return ""
 	}
+	return localworker.Instructions(roleOf(c, b))
+}
+
+func roleOf(c *localworker.Config, b localworker.Bot) localworker.Role {
 	switch {
 	case c.IsIsolated(b):
-		return localworker.Instructions(localworker.Isolated)
+		return localworker.Isolated
 	case c.IsReadOnly(b):
-		return localworker.Instructions(localworker.ReadOnly)
+		return localworker.ReadOnly
 	}
-	return localworker.Instructions(localworker.Supervisor)
+	return localworker.Supervisor
 }
 
 // setupPersonalDelegation is personal.Service.Setup.
@@ -438,6 +442,28 @@ func (s *Server) dispatchOwner(ctx context.Context, source string) (botID, repor
 		return "", "" // a room's work is the room's
 	}
 	return b.ID, source
+}
+
+// botIdentity is botIdentityPrompt under the policy: with GBrain as the only
+// durable memory its lines on memory files give way to that, and the shared
+// instructions follow.
+func (s *Server) botIdentity(ctx context.Context, thread string, bot *bots.BotProfile, memDir string) string {
+	text := botIdentityPrompt(bot, memDir)
+	b := localworker.Bot{ID: bot.ID, Slug: bot.Slug, Default: bot.IsDefault}
+	if c, err := localworker.Load(); err == nil && c.Covers(b) && c.GBrainMemory {
+		var out []string
+		for _, l := range strings.Split(text, "\n") {
+			switch {
+			case strings.HasPrefix(l, "- YOUR OWN MEMORY lives in "):
+				out = append(out, localworker.MemoryLine(roleOf(c, b)))
+			case strings.HasPrefix(l, "- Search your memory with "):
+			default:
+				out = append(out, l)
+			}
+		}
+		text = strings.Join(out, "\n")
+	}
+	return text + s.botDelegation(ctx, thread, bot)
 }
 
 // botDelegation is the shared instructions for a bot's prompt in thread:

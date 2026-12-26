@@ -25,7 +25,7 @@ func Instructions(role Role) string {
 			"- On a job you were dispatched to do, you are the worker: do it yourself, don't hand the whole of it on.",
 			"- Asked to look at a herdr chat that stopped, you are its supervisor: check its evidence, not its word. If it falls short, send it the exact gap, twice at most; after that say what is done and what is not.",
 			"- End with evidence, not a claim: what changed (paths), what you ran, what it printed, and what is still open. If you could not finish, say so and why.",
-			"- Your permissions are those of the bot that sent you. Being sent gives you no new ones.")
+			"- Your permissions are those of the bot that sent you. Being sent gives you no new ones. The Jetsons are not yours to run work on.")
 		return strings.Join(lines, "\n")
 	}
 	lines = append(lines,
@@ -48,6 +48,19 @@ func Instructions(role Role) string {
 	lines = append(lines,
 		"- When work comes back, read the evidence and check the part that matters before you believe it. If it falls short, send the same worker the exact gap, twice at most; after that, tell the user what is done and what is not.",
 		"- You answer the person who asked, in the conversation they asked in. Only you do: a worker never writes to them.",
+		"- The Jetsons run their own dedicated services. Never send general work there, also when Spark is down.",
 		"- You can see and steer only the chats you opened. Delegating never widens anyone's permissions: what needs an approval still does.")
 	return strings.Join(lines, "\n")
+}
+
+// MemoryLine says where a bot keeps what it must remember.
+func MemoryLine(role Role) string {
+	const own = "- MEMORY: GBrain is your only durable memory, through the gbrain tools you have. Keep no memory files (MEMORY.md, daily notes, people profiles); ones you find are old copies, not a source."
+	switch role {
+	case Isolated:
+		return own + " Yours is a GBrain of your own: never read or write the shared one, nor another bot's."
+	case ReadOnly:
+		return own + " You only read it: save nothing there."
+	}
+	return own
 }

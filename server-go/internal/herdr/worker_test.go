@@ -3,6 +3,9 @@ package herdr
 import (
 	"strings"
 	"testing"
+
+	"github.com/yetone/alma/server-go/internal/jsonx"
+	"github.com/yetone/alma/server-go/internal/routetest"
 )
 
 func (r *followRig) advance(ms float64) { r.mu.Lock(); r.now += ms; r.mu.Unlock() }
@@ -64,5 +67,38 @@ func TestCheckLost(t *testing.T) {
 	}
 	if b := StopBrief(s[0]); !strings.Contains(b, "is gone") || !strings.Contains(b, "Do not assume it finished") {
 		t.Fatal(b)
+	}
+}
+
+// Codex 0.180 holds the first message in its box until it has started, past
+// the time its Enter is watched for: the task is under way, and followed.
+func TestTaskThatStartsLateCounts(t *testing.T) {
+	for _, starts := range []bool{true, false} {
+		f := newHub()
+		status := "idle"
+		snap := func() any {
+			v, _ := jsonx.Parse([]byte(`{"workspaces":[{"workspace_id":"w1","label":"Alma","worktree":{"checkout_path":"/u/alma"}}],"tabs":[{"tab_id":"t9","label":"x","number":1}],
+				"panes":[{"pane_id":"w1:p9","tab_id":"t9","workspace_id":"w1","agent":"codex","agent_status":"` + status + `","cwd":"/u/alma"}]}`))
+			return v
+		}
+		f.snap = snap()
+		f.calls["tab.create"] = func(*jsonx.Object) (any, *jsonx.Object) {
+			return map[string]any{"tab": map[string]any{"tab_id": "t9"}, "root_pane": map[string]any{"pane_id": "w1:p9"}}, nil
+		}
+		for _, m := range []string{"agent.start", "tab.rename", "tab.close"} {
+			f.calls[m] = func(*jsonx.Object) (any, *jsonx.Object) { return map[string]any{}, nil }
+		}
+		f.calls["agent.prompt"] = func(*jsonx.Object) (any, *jsonx.Object) {
+			if starts {
+				status = "working"
+				f.snap = snap()
+			}
+			return nil, rpcE("not_submitted", NotSubmittedMessage)
+		}
+		reg, _ := hubReg(f)
+		w, _ := routetest.Do(t, reg, "POST", "/api/herdr/task", `{"workspace":"Alma","agent":"codex","text":"fix it","thread_id":"dm"}`)
+		if ok := w.Code == 200 && !strings.Contains(w.Body.String(), "not_submitted"); ok != starts {
+			t.Fatalf("starts %v: %d %s", starts, w.Code, w.Body)
+		}
 	}
 }

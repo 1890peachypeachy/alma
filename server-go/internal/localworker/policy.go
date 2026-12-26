@@ -38,6 +38,9 @@ type Config struct {
 	Isolated []string `json:"isolated,omitempty"`
 	// ReadOnly bots delegate reading only, and get no herdr worker.
 	ReadOnly []string `json:"readOnly,omitempty"`
+	// GBrainMemory: GBrain is the only durable memory. Bots are told so, and
+	// no longer to keep memory files of their own.
+	GBrainMemory bool `json:"gbrainMemory,omitempty"`
 	// WorkerTimeoutMinutes is when a followed worker that is still working
 	// is reported to its owner (0: 180).
 	WorkerTimeoutMinutes int `json:"workerTimeoutMinutes,omitempty"`

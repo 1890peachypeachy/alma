@@ -669,7 +669,7 @@ func (s *Server) botPromptOverrides(ctx context.Context, threadID string, e turn
 	if bot != nil && !bot.IsDefault {
 		out.SoulPath = bot.SoulPath
 		out.MemoryDir = s.Bots.Registry.MemoryDir(bot)
-		out.IdentityPrompt = botIdentityPrompt(bot, out.MemoryDir) + s.botDelegation(ctx, threadID, bot)
+		out.IdentityPrompt = s.botIdentity(ctx, threadID, bot, out.MemoryDir)
 	}
 	src := e.Source()
 	if roomID != "" || src == "bot-room" || src == "team-bot" {
@@ -696,7 +696,7 @@ func (s *Server) threadBotPrompt(ctx context.Context, threadID string) (string, 
 		return "", "", ""
 	}
 	mem := s.Bots.Registry.MemoryDir(bot)
-	return bot.SoulPath, mem, botIdentityPrompt(bot, mem) + s.botDelegation(ctx, threadID, bot)
+	return bot.SoulPath, mem, s.botIdentity(ctx, threadID, bot, mem)
 }
 
 // botIdentityPrompt tells a bot who it is and where its own memory and

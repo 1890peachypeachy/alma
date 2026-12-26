@@ -94,7 +94,7 @@ func (r *delegRig) policy(t *testing.T, base, rollout string) {
 	t.Helper()
 	d := t.TempDir()
 	t.Setenv("ALMA_USER_DATA_DIR", d)
-	body := `{"enabled":true,"provider":"spark3-local","baseUrl":"` + base + `/v1","rollout":` + rollout + `,"isolated":["freud"],"readOnly":["therapyconsult"]}`
+	body := `{"enabled":true,"provider":"spark3-local","baseUrl":"` + base + `/v1","rollout":` + rollout + `,"isolated":["freud"],"readOnly":["therapyconsult"],"gbrainMemory":true}`
 	if err := os.WriteFile(filepath.Join(d, "orchestration.json"), []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -320,6 +320,12 @@ func TestWhoIsToldOfAStop(t *testing.T) {
 	for slug, want := range map[string]string{"sila": "alma personal dispatch", "freud": "yours alone", "therapyconsult": "You are read-only"} {
 		if got := r.s.botDelegation(ctx, r.dm[slug], r.bot[slug]); !strings.Contains(got, want) {
 			t.Errorf("%s: %s", slug, got)
+		}
+	}
+	for slug, want := range map[string]string{"sila": "only durable memory", "freud": "never read or write the shared one", "therapyconsult": "save nothing there"} {
+		got := r.s.botIdentity(ctx, r.dm[slug], r.bot[slug], "/mem")
+		if !strings.Contains(got, want) || strings.Contains(got, "/mem") || strings.Contains(got, "alma bot memory") || !strings.Contains(got, "YOUR OWN ROUTINES") {
+			t.Errorf("%s memory: %s", slug, got)
 		}
 	}
 	if got := r.s.botDelegation(ctx, "run-sila", r.bot["sila"]); got != "" {
