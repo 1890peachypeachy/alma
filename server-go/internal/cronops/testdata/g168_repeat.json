@@ -87,6 +87,26 @@
     {
       "text": "(no output\n)",
       "out": true
+    },
+    {
+      "text": "[SILENT]",
+      "out": true
+    },
+    {
+      "text": "**[NO_REPLY]**",
+      "out": true
+    },
+    {
+      "text": "All clear.\n[SILENT]",
+      "out": true
+    },
+    {
+      "text": "Three jobs answered [SILENT]",
+      "out": false
+    },
+    {
+      "text": "Silent.",
+      "out": false
     }
   ],
   "pairs": [

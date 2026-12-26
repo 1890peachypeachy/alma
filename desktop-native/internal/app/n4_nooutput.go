@@ -18,7 +18,7 @@ import (
 // that ends in the bracketed one, which is the model's verdict of silence
 // even after a stray line of narration.
 func n4IsNoOutputSentinel(text string) bool {
-	return n4IsWholeNoOutputSentinel(text) || n4EndsInNoOutput(strings.TrimSpace(text))
+	return n4IsWholeNoOutputSentinel(text) || n4EndsInNoOutput(strings.TrimSpace(text)) || n4EndsInSilenceMarker(strings.TrimSpace(text))
 }
 
 // n4IsWholeNoOutputSentinel is isWholeNoOutputSentinel: the sentinel and
@@ -32,6 +32,9 @@ func n4IsNoOutputSentinel(text string) bool {
 // reply's first letters, were a fifth of a frame's time.
 func n4IsWholeNoOutputSentinel(text string) bool {
 	t := strings.TrimLeft(strings.TrimSpace(text), n4NoOutputLeadSet)
+	if n4IsSilenceMarker(t) {
+		return true
+	}
 	if rest, ok := n4CutBracket(t, "(", "（"); ok {
 		rest, ok = n4CutNoOutputWord(strings.TrimLeft(rest, n4NoOutputSpaceSet))
 		if !ok {
@@ -73,6 +76,95 @@ func n4EndsInNoOutput(t string) bool {
 	return false
 }
 
+// The machine markers agents are told to answer with. "silent" is also an
+// ordinary answer ("Silent."), so case counts: without its bracket only the
+// capitals are the marker.
+var (
+	n4SilenceBareList      = []string{"SILENT", "NO_REPLY", "no_reply", "SILENT_REPLY", "silent_reply"}
+	n4SilenceBracketedList = append([]string{"Silent", "silent"}, n4SilenceBareList...)
+)
+
+// n4CutSilenceOpen cuts the marker's opening bracket and the blanks after it.
+func n4CutSilenceOpen(t string) (string, bool) {
+	rest, ok := n4CutBracket(t, "[", "【")
+	if !ok {
+		if rest, ok = n4CutBracket(t, "(", "（"); !ok {
+			return t, false
+		}
+	}
+	return strings.TrimLeft(rest, " \t"), true
+}
+
+// n4SilenceRest: what follows a marker's word ends it: its closing bracket
+// when it has one, then only what may trail the sentinel. open: the bracket
+// may still be on its way (a reply being written).
+func n4SilenceRest(rest string, bracketed, open bool) bool {
+	if bracketed {
+		rest = strings.TrimLeft(rest, " \t")
+		if rest == "" {
+			return open
+		}
+		after, ok := n4CutBracket(rest, "]", "】")
+		if !ok {
+			if after, ok = n4CutBracket(rest, ")", "）"); !ok {
+				return false
+			}
+		}
+		rest = after
+	}
+	return strings.TrimLeft(rest, n4NoOutputTrailSet) == ""
+}
+
+// n4IsSilenceMarker: t, past its lead, is a machine marker ("[SILENT]",
+// "NO_REPLY") and nothing else.
+func n4IsSilenceMarker(t string) bool {
+	t, bracketed := n4CutSilenceOpen(t)
+	words := n4SilenceBareList
+	if bracketed {
+		words = n4SilenceBracketedList
+	}
+	for _, w := range words {
+		if rest, ok := strings.CutPrefix(t, w); ok && n4SilenceRest(rest, bracketed, false) {
+			return true
+		}
+	}
+	return false
+}
+
+// n4EndsInSilenceMarker: after narration, a marker counts only bracketed
+// and alone on the last line ("Three jobs answered [SILENT]" is a reply).
+func n4EndsInSilenceMarker(t string) bool {
+	t = strings.TrimRight(t, n4NoOutputTrailSet)
+	if !strings.HasSuffix(t, "]") && !strings.HasSuffix(t, "】") && !strings.HasSuffix(t, ")") && !strings.HasSuffix(t, "）") {
+		return false
+	}
+	i := strings.LastIndexByte(t, '\n')
+	if i < 0 {
+		return false
+	}
+	t = strings.TrimLeft(t[i:], n4NoOutputLeadSet)
+	_, bracketed := n4CutSilenceOpen(t)
+	return bracketed && n4IsSilenceMarker(t)
+}
+
+// n4CouldBecomeSilenceMarker is couldBecomeSilenceMarker: "[", "[SIL", "NO_".
+func n4CouldBecomeSilenceMarker(text string) bool {
+	t, bracketed := n4CutSilenceOpen(strings.TrimLeft(text, n4NoOutputLeadSet))
+	words := n4SilenceBareList
+	if bracketed {
+		words = n4SilenceBracketedList
+	}
+	for _, w := range words {
+		if strings.HasPrefix(w, t) {
+			return true
+		}
+		if rest, ok := strings.CutPrefix(t, w); ok && n4SilenceRest(rest, bracketed, true) {
+			return true
+		}
+	}
+	return false
+}
+
 // n4CutBracket cuts a bracket, half or full width, off t's start.
 func n4CutBracket(t, half, full string) (string, bool) {
 	if rest, ok := strings.CutPrefix(t, half); ok {
@@ -105,6 +197,9 @@ var (
 func n4CouldBecomeNoOutputSentinel(text string) bool {
 	if strings.TrimSpace(text) == "" {
 		return false
+	}
+	if n4CouldBecomeSilenceMarker(text) {
+		return true
 	}
 	// The lead strip without a regexp (`^[\s"'`*_“”「」『』]*`, then `^\s+`
 	// past a bracket): this runs on a streaming reply's whole text every

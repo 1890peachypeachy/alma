@@ -39,7 +39,40 @@
         { "text": "The linter is clean (no output from eslint)", "whole": false, "prefix": false, "any": false },
         { "text": "(no output from the linter, which means the whole tree is clean)", "whole": false, "prefix": false, "any": false },
         { "text": "(no output) — but the deploy log says the build failed twice, see above for details", "whole": false, "prefix": false, "any": false },
-        { "text": "Nope, still failing.", "whole": false, "prefix": false, "any": false }
+        { "text": "Nope, still failing.", "whole": false, "prefix": false, "any": false },
+
+        { "text": "[SILENT]", "whole": true, "prefix": true, "any": true },
+        { "text": "SILENT", "whole": true, "prefix": true, "any": true },
+        { "text": "[silent]", "whole": true, "prefix": true, "any": true },
+        { "text": "(SILENT)", "whole": true, "prefix": true, "any": true },
+        { "text": "【SILENT】", "whole": true, "prefix": true, "any": true },
+        { "text": "**[SILENT]**", "whole": true, "prefix": true, "any": true },
+        { "text": "`[SILENT]`", "whole": true, "prefix": true, "any": true },
+        { "text": "\"[SILENT]\"", "whole": true, "prefix": true, "any": true },
+        { "text": "```\n[SILENT]\n```", "whole": true, "prefix": true, "any": true },
+        { "text": "[ SILENT ].", "whole": true, "prefix": true, "any": true },
+        { "text": "NO_REPLY", "whole": true, "prefix": true, "any": true },
+        { "text": "no_reply", "whole": true, "prefix": true, "any": true },
+        { "text": "[NO_REPLY]", "whole": true, "prefix": true, "any": true },
+        { "text": "SILENT_REPLY", "whole": true, "prefix": true, "any": true },
+        { "text": "`SILENT_REPLY`", "whole": true, "prefix": true, "any": true },
+        { "text": "  [SILENT]\n", "whole": true, "prefix": true, "any": true },
+        { "text": "[", "whole": false, "prefix": true, "any": false },
+        { "text": "[SIL", "whole": false, "prefix": true, "any": false },
+        { "text": "SILENT_RE", "whole": false, "prefix": true, "any": false },
+        { "text": "NO_", "whole": false, "prefix": true, "any": false },
+        { "text": "silent", "whole": false, "prefix": true, "any": false },
+        { "text": "Checked the watchdog, all clear.\n\n[SILENT]", "whole": false, "prefix": false, "any": true },
+        { "text": "All clear.\n**[NO_REPLY]**", "whole": false, "prefix": false, "any": true },
+        { "text": "Silent.", "whole": false, "prefix": false, "any": false },
+        { "text": "[SILENT] but the backup failed twice.", "whole": false, "prefix": false, "any": false },
+        { "text": "Three jobs answered [SILENT]", "whole": false, "prefix": false, "any": false },
+        { "text": "The job should reply [SILENT] when nothing changed.", "whole": false, "prefix": false, "any": false },
+        { "text": "SILENT mode is on.", "whole": false, "prefix": false, "any": false },
+        { "text": "NO_REPLY_EXTRA", "whole": false, "prefix": false, "any": false },
+        { "text": "I returned NO_REPLY", "whole": false, "prefix": false, "any": false },
+        { "text": "Last run ended with:\nSILENT", "whole": false, "prefix": false, "any": false },
+        { "text": "[silently skipped](https://example.com)", "whole": false, "prefix": false, "any": false }
     ],
     "messages": [
         {
@@ -57,6 +90,22 @@
             "metadata": { "personal": { "type": "message" } },
             "silent": true,
             "silentStreaming": true
+        },
+        {
+            "name": "a routine's [SILENT] posted as a notice (2026-12-26)",
+            "role": "assistant",
+            "parts": [{ "type": "text", "text": "[SILENT]" }],
+            "metadata": { "personal": { "type": "routine" } },
+            "silent": true,
+            "silentStreaming": true
+        },
+        {
+            "name": "a real reply that quotes the marker",
+            "role": "assistant",
+            "parts": [{ "type": "text", "text": "Three jobs answered [SILENT]" }],
+            "metadata": { "personal": { "type": "routine" } },
+            "silent": false,
+            "silentStreaming": false
         },
         {
             "name": "the sentinel half written",

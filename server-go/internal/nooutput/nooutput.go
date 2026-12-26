@@ -17,22 +17,33 @@ const (
 	words = `(?:no output|nothing to report|无输出|無輸出|没有输出|沒有輸出|无内容|出力なし)`
 	lead  = `[` + jsWS + `"'` + "`" + `*_“”「」『』]*`
 	trail = `[` + jsWS + `"'` + "`" + `*_“”「」『』。.]*`
+
+	// The machine markers ("[SILENT]", "NO_REPLY", "SILENT_REPLY"): case
+	// counts, as "Silent." is also an ordinary answer.
+	markBare      = `SILENT|NO_REPLY|no_reply|SILENT_REPLY|silent_reply`
+	markBracketed = `[\[【(（][ \t]*(?:Silent|silent|` + markBare + `)[ \t]*[\]】)）]`
 )
 
 var (
 	bare    = lazyre.New(`(?i)^` + lead + words + trail + `$`)
 	tail    = lazyre.New(`(?i)[(（][` + jsWS + `]*` + words + `[` + jsWS + `]*[)）]` + trail + `$`)
 	bracket = lazyre.New(`(?i)^` + lead + `[(（][` + jsWS + `]*` + words + `[^()（）\n]{0,16}[)）]` + trail + `$`)
+
+	markWhole = lazyre.New(`^` + lead + `(?:` + markBracketed + `|` + markBare + `)` + trail + `$`)
+	// After narration a marker counts only bracketed and alone on the last
+	// line: "Three jobs answered [SILENT]" is a real reply.
+	markLastLine = lazyre.New(`\n` + lead + markBracketed + trail + `$`)
 )
 
 // IsSentinel is isNoOutputSentinel: the reply says it has nothing to say
-// ("(no output)", "（无输出）", …), alone or at the end.
+// ("(no output)", "（无输出）", "[SILENT]", …), alone or at the end.
 func IsSentinel(text string) bool {
 	t := jsonx.TrimJS(text)
 	if t == "" {
 		return false
 	}
-	return bare.MatchString(t) || bracket.MatchString(t) || tail.MatchString(t)
+	return bare.MatchString(t) || bracket.MatchString(t) || tail.MatchString(t) ||
+		markWhole.MatchString(t) || markLastLine.MatchString(t)
 }
 
 // IsWholeSentinel is isWholeNoOutputSentinel: the sentinel and nothing
@@ -42,7 +53,7 @@ func IsWholeSentinel(text string) bool {
 	if t == "" {
 		return false
 	}
-	return bare.MatchString(t) || bracket.MatchString(t)
+	return bare.MatchString(t) || bracket.MatchString(t) || markWhole.MatchString(t)
 }
 
 // IsNotice is isNoOutputNotice: an assistant message the personal agent or

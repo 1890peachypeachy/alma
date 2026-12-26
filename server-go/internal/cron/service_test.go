@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/yetone/alma/server-go/internal/jsonx"
+	"github.com/yetone/alma/server-go/internal/nooutput"
 	"github.com/yetone/alma/server-go/internal/store"
 )
 
@@ -146,7 +147,7 @@ func (h *harness) reply(text string) func(b *jsonx.Object) (any, error) {
 		if text != "" {
 			parts = 1
 		}
-		quiet := text == "(no output)"
+		quiet := nooutput.IsSentinel(text)
 		return mkObj("found", true, "threadId", tid, "role", "assistant", "responseText", text, "finalText", text,
 			"partCount", parts, "quiet", quiet, "quietFinal", quiet), nil
 	}
@@ -964,7 +965,10 @@ func TestDeliveryFailureIsRecorded(t *testing.T) {
 }
 
 func TestOnlyTheNoOutputSentinelSuppressesDelivery(t *testing.T) {
-	for _, text := range []string{"无需重复操作，三分钟已到。", "(no output)"} {
+	for text, quiet := range map[string]bool{
+		"无需重复操作，三分钟已到。": false, "Three jobs answered [SILENT]": false,
+		"(no output)": true, "[SILENT]": true, "`[SILENT]`": true, "NO_REPLY": true,
+	} {
 		h := newHarness(t)
 		job := h.reminder("main", "2026-09-12T16:07:27Z")
 		if _, err := h.update(job.Val("id"), `{"payload":{"threadId":"current-thread","systemEvent":"Remind me","deliverTo":"test-chat"}}`); err != nil {
@@ -974,7 +978,6 @@ func TestOnlyTheNoOutputSentinelSuppressesDelivery(t *testing.T) {
 		h.due(job)
 		h.complete(job)
 		h.eventually("the receipt", func() bool { return h.runs(job)[0]["completedAt"] != nil })
-		quiet := text == "(no output)"
 		want := "[Delivery Success]"
 		if quiet {
 			want = "[Delivery Skipped] Nothing to report"
@@ -1185,6 +1188,27 @@ func TestQuietOrToolOnlyRoutinePostsNothing(t *testing.T) {
 			h.eventually("the receipt", func() bool { return h.runs(job)[0]["completedAt"] != nil })
 			if len(h.opsOf("post")) != 0 || h.runError(job) != "[Delivery Skipped] Nothing to report" {
 				t.Fatalf("posts %d, error %v", len(h.opsOf("post")), h.runError(job))
+			}
+		})
+	}
+}
+
+// A main-session routine that answers with a silence marker leaves its
+// conversation alone; one that only mentions it is posted.
+func TestSilenceMarkerPostsNothingToTheConversation(t *testing.T) {
+	for text, posts := range map[string]int{
+		"[SILENT]": 0, "**[SILENT]**": 0, "SILENT": 0, "NO_REPLY": 0, "SILENT_REPLY": 0, "All clear.\n\n[SILENT]": 0,
+		"Three jobs answered [SILENT]": 1, "[SILENT] but the backup failed": 1,
+	} {
+		t.Run(text, func(t *testing.T) {
+			h := newHarness(t)
+			job := h.reminder("main", "2026-09-12T16:07:27Z")
+			h.handle("response", h.reply(text))
+			h.due(job)
+			h.complete(job)
+			h.eventually("the receipt", func() bool { return h.runs(job)[0]["completedAt"] != nil })
+			if got := len(h.opsOf("post")); got != posts {
+				t.Fatalf("%d posts, want %d (error %v)", got, posts, h.runError(job))
 			}
 		})
 	}

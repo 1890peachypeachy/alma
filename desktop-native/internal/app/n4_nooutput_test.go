@@ -44,18 +44,22 @@ func TestN4NoOutputMatchesTheRegexps(t *testing.T) {
 	bare := regexp.MustCompile(`(?i)^` + lead + words + trail + `$`)
 	tail := regexp.MustCompile(`(?i)[(（]\s*` + words + `\s*[)）]` + trail + `$`)
 	stray := regexp.MustCompile(`(?i)^` + lead + `[(（]\s*` + words + `[^()（）\n]{0,16}[)）]` + trail + `$`)
+	const markBare = `SILENT|NO_REPLY|no_reply|SILENT_REPLY|silent_reply`
+	const mark = `[\[【(（][ \t]*(?:Silent|silent|` + markBare + `)[ \t]*[\]】)）]`
+	markWhole := regexp.MustCompile(`^` + lead + `(?:` + mark + `|` + markBare + `)` + trail + `$`)
+	markLast := regexp.MustCompile(`\n` + lead + mark + trail + `$`)
 	check := func(s string) {
 		t.Helper()
 		x := strings.TrimSpace(s)
-		whole := x != "" && (bare.MatchString(x) || stray.MatchString(x))
+		whole := x != "" && (bare.MatchString(x) || stray.MatchString(x) || markWhole.MatchString(x))
 		if got := n4IsWholeNoOutputSentinel(s); got != whole {
 			t.Fatalf("whole %q: %v, the regexps say %v", s, got, whole)
 		}
-		if got, want := n4IsNoOutputSentinel(s), whole || x != "" && tail.MatchString(x); got != want {
+		if got, want := n4IsNoOutputSentinel(s), whole || x != "" && (tail.MatchString(x) || markLast.MatchString(x)); got != want {
 			t.Fatalf("any %q: %v, the regexps say %v", s, got, want)
 		}
 	}
-	pieces := append([]string{"(", "（", ")", "）", "(", ")", " ", "\n", "\t", "\v", "\u00a0", "\u3000", "。", ".", "*", "“", "」", "\"", "x", "京",
+	pieces := append([]string{"[", "]", "【", "】", "[SILENT]", "SILENT", "Silent", "silent", "NO_REPLY", "silent_reply", "_REPLY", "(", "（", ")", "）", "(", ")", " ", "\n", "\t", "\v", "\u00a0", "\u3000", "。", ".", "*", "“", "」", "\"", "x", "京",
 		"é", "\xff", "\xe6\x97", "no", "output", "NO OUTPUT", "No Output", "Nothing To Report", "无", "输出", strings.Repeat("y", 14), strings.Repeat("京", 16)},
 		n4NoOutputWordList...)
 	r := rand.New(rand.NewPCG(1, 2))

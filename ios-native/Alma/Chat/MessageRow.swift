@@ -151,6 +151,18 @@ extension ChatMessage {
         pattern: #"^[\s"'`*_“”「」『』]*[(（]\s*"# + noOutputWords + #"[^()（）\n]{0,16}[)）][\s"'`*_“”「」『』。.]*$"#,
         options: [.caseInsensitive]
     )
+    // The machine markers ("[SILENT]", "NO_REPLY"). Case counts: "Silent." is also an ordinary answer.
+    // After narration one counts only bracketed and alone on the last line.
+    private static let silenceBareList = ["SILENT", "NO_REPLY", "no_reply", "SILENT_REPLY", "silent_reply"]
+    private static let silenceBracketedList = ["Silent", "silent"] + silenceBareList
+    private static let silenceBracketed = #"[\[【(（][ \t]*(?:"# + silenceBracketedList.joined(separator: "|") + #")[ \t]*[\]】)）]"#
+    private static let silenceWholeRe = try! NSRegularExpression(
+        pattern: #"^[\s"'`*_“”「」『』]*(?:"# + silenceBracketed + "|" + silenceBareList.joined(separator: "|") + #")[\s"'`*_“”「」『』。.]*$"#
+    )
+    private static let silenceLastLineRe = try! NSRegularExpression(
+        pattern: #"\n[\s"'`*_“”「」『』]*"# + silenceBracketed + #"[\s"'`*_“”「」『』。.]*$"#
+    )
+    private static let silenceBracketedRestRe = try! NSRegularExpression(pattern: #"^[ \t]*(?:[\]】)）][\s"'`*_“”「」『』。.]*)?$"#)
     private static let leadWrapRe = try! NSRegularExpression(pattern: #"^[\s"'`*_“”「」『』]*"#)
     private static let leadWsRe = try! NSRegularExpression(pattern: #"^\s+"#)
     private static let bracketRestRe = try! NSRegularExpression(pattern: #"^[^()（）\n]{0,16}(?:[)）][\s"'`*_“”「」『』。.]*)?$"#)
@@ -159,14 +171,14 @@ extension ChatMessage {
     static func isNoOutputSentinel(_ raw: String) -> Bool {
         let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return false }
-        return isWholeNoOutputSentinel(t) || matches(t, tailRe)
+        return isWholeNoOutputSentinel(t) || matches(t, tailRe) || matches(t, silenceLastLineRe)
     }
 
     /// The sentinel and nothing else, no narration before it.
     static func isWholeNoOutputSentinel(_ raw: String) -> Bool {
         let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return false }
-        return matches(t, bareRe) || matches(t, strayRe)
+        return matches(t, bareRe) || matches(t, strayRe) || matches(t, silenceWholeRe)
     }
 
     /// Words streamed so far that may still end up as the whole sentinel ("（", "(no out").
@@ -186,7 +198,17 @@ extension ChatMessage {
             let rest = String(lower.dropFirst(w.count))
             if matches(rest, bracketed ? bracketRestRe : plainRestRe) { return true }
         }
-        return false
+        return couldBecomeSilenceMarker(raw)
+    }
+
+    /// `couldBecomeNoOutputSentinel` for the machine markers: "[", "[SIL", "NO_".
+    private static func couldBecomeSilenceMarker(_ raw: String) -> Bool {
+        var t = leadWrapRe.stringByReplacingMatches(in: raw, range: NSRange(raw.startIndex..., in: raw), withTemplate: "")
+        let bracketed = t.first.map { "[【(（".contains($0) } ?? false
+        if bracketed { t = String(t.dropFirst().drop { $0 == " " || $0 == "\t" }) }
+        return (bracketed ? silenceBracketedList : silenceBareList).contains { w in
+            w.hasPrefix(t) || t.hasPrefix(w) && matches(String(t.dropFirst(w.count)), bracketed ? silenceBracketedRestRe : plainRestRe)
+        }
     }
 
     /// Room for the sentinel with its wrapping and stray padding.

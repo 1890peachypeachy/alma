@@ -21,10 +21,21 @@ const NO_OUTPUT_TAIL = new RegExp(`[(（]\\s*${NO_OUTPUT_WORDS}\\s*[)）][\\s"'\
 // in "(no output from the linter)" is never taken for one.
 const NO_OUTPUT_BRACKET_STRAY = new RegExp(`^[\\s"'\`*_“”「」『』]*[(（]\\s*${NO_OUTPUT_WORDS}[^()（）\\n]{0,16}[)）][\\s"'\`*_“”「」『』。.]*$`, 'iu');
 
+// The machine markers agents are told to answer with ("[SILENT]",
+// "NO_REPLY", "SILENT_REPLY"). Unlike the words above, "silent" is also an
+// ordinary answer ("Silent."), so case counts: without its bracket only the
+// capitals are the marker. After narration it counts only bracketed and
+// alone on the last line: "Three jobs answered [SILENT]" is a real reply.
+const SILENCE_BARE_LIST = ['SILENT', 'NO_REPLY', 'no_reply', 'SILENT_REPLY', 'silent_reply'];
+const SILENCE_BRACKETED_LIST = ['Silent', 'silent', ...SILENCE_BARE_LIST];
+const SILENCE_BRACKETED = `[\\[【(（][ \\t]*(?:${SILENCE_BRACKETED_LIST.join('|')})[ \\t]*[\\]】)）]`;
+const SILENCE_WHOLE = new RegExp(`^[\\s"'\`*_“”「」『』]*(?:${SILENCE_BRACKETED}|${SILENCE_BARE_LIST.join('|')})[\\s"'\`*_“”「」『』。.]*$`, 'u');
+const SILENCE_LAST_LINE = new RegExp(`\\n[\\s"'\`*_“”「」『』]*${SILENCE_BRACKETED}[\\s"'\`*_“”「」『』。.]*$`, 'u');
+
 export function isNoOutputSentinel(text: string): boolean {
     const t = text.trim();
     if (!t) return false;
-    return isWholeNoOutputSentinel(t) || NO_OUTPUT_TAIL.test(t);
+    return isWholeNoOutputSentinel(t) || NO_OUTPUT_TAIL.test(t) || SILENCE_LAST_LINE.test(t);
 }
 
 /**
@@ -37,7 +48,7 @@ export function isNoOutputSentinel(text: string): boolean {
 export function isWholeNoOutputSentinel(text: string): boolean {
     const t = text.trim();
     if (!t) return false;
-    return NO_OUTPUT_BARE.test(t) || NO_OUTPUT_BRACKET_STRAY.test(t);
+    return NO_OUTPUT_BARE.test(t) || NO_OUTPUT_BRACKET_STRAY.test(t) || SILENCE_WHOLE.test(t);
 }
 
 const NO_OUTPUT_WORD_LIST = ['no output', 'nothing to report', '无输出', '無輸出', '没有输出', '沒有輸出', '无内容', '出力なし'];
@@ -65,7 +76,19 @@ export function couldBecomeNoOutputSentinel(text: string): boolean {
         const rest = lower.slice(w.length);
         if (bracketed ? NO_OUTPUT_STRAY_REST.test(rest) : NO_OUTPUT_TRAIL.test(rest)) return true;
     }
-    return false;
+    return couldBecomeSilenceMarker(text);
+}
+
+const SILENCE_BRACKETED_REST = /^[ \t]*(?:[\]】)）][\s"'`*_“”「」『』。.]*)?$/u;
+
+/** couldBecomeNoOutputSentinel for the machine markers: "[", "[SIL", "NO_". */
+function couldBecomeSilenceMarker(text: string): boolean {
+    let t = text.replace(NO_OUTPUT_LEAD, '');
+    const bracketed = /^[[【(（]/u.test(t);
+    if (bracketed) t = t.slice(1).replace(/^[ \t]+/u, '');
+    return (bracketed ? SILENCE_BRACKETED_LIST : SILENCE_BARE_LIST).some(
+        w => w.startsWith(t) || (t.startsWith(w) && (bracketed ? SILENCE_BRACKETED_REST : NO_OUTPUT_TRAIL).test(t.slice(w.length)))
+    );
 }
 
 /**

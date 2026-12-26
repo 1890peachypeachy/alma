@@ -39,6 +39,11 @@ const SENTINELS = [
     '(nothing to report)\n',
     '（無輸出）',
     '(no output\n)',
+    '[SILENT]',
+    '**[NO_REPLY]**',
+    'All clear.\n[SILENT]',
+    'Three jobs answered [SILENT]',
+    'Silent.',
 ];
 
 const PAIRS: [string, string][] = [

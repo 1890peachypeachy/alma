@@ -504,17 +504,26 @@ data class ChatMessage(
         // Nothing but the bracket, with a stray token the model let slip inside it ("(no output京)").
         private val noOutputStray = Regex("""^[\s"'`*_“”「」『』]*[(（]\s*""" + NO_OUTPUT_WORDS + """[^()（）\n]{0,16}[)）][\s"'`*_“”「」『』。.]*$""", RegexOption.IGNORE_CASE)
 
+        // The machine markers ("[SILENT]", "NO_REPLY"). Case counts: "Silent." is also an ordinary answer.
+        // After narration one counts only bracketed and alone on the last line.
+        private val silenceBareList = listOf("SILENT", "NO_REPLY", "no_reply", "SILENT_REPLY", "silent_reply")
+        private val silenceBracketedList = listOf("Silent", "silent") + silenceBareList
+        private val silenceBracketed = """[\[【(（][ \t]*(?:""" + silenceBracketedList.joinToString("|") + """)[ \t]*[\]】)）]"""
+        private val silenceWhole = Regex("""^[\s"'`*_“”「」『』]*(?:""" + silenceBracketed + "|" + silenceBareList.joinToString("|") + """)[\s"'`*_“”「」『』。.]*$""")
+        private val silenceLastLine = Regex("""\n[\s"'`*_“”「」『』]*""" + silenceBracketed + """[\s"'`*_“”「」『』。.]*$""")
+        private val silenceBracketedRest = Regex("""^[ \t]*(?:[\]】)）][\s"'`*_“”「」『』。.]*)?$""")
+
         fun isNoOutputSentinel(raw: String): Boolean {
             val t = raw.trim()
             if (t.isEmpty()) return false
-            return isWholeNoOutputSentinel(t) || noOutputTail.containsMatchIn(t)
+            return isWholeNoOutputSentinel(t) || noOutputTail.containsMatchIn(t) || silenceLastLine.containsMatchIn(t)
         }
 
         /** The sentinel and nothing else, no narration before it. */
         fun isWholeNoOutputSentinel(raw: String): Boolean {
             val t = raw.trim()
             if (t.isEmpty()) return false
-            return noOutputBare.containsMatchIn(t) || noOutputStray.containsMatchIn(t)
+            return noOutputBare.containsMatchIn(t) || noOutputStray.containsMatchIn(t) || silenceWhole.containsMatchIn(t)
         }
 
         private val noOutputWordList = listOf("no output", "nothing to report", "无输出", "無輸出", "没有输出", "沒有輸出", "无内容", "出力なし")
@@ -529,11 +538,11 @@ data class ChatMessage(
         internal fun mayBeginNoOutputSentinel(raw: String): Boolean {
             var i = 0
             while (i < raw.length && (raw[i].isWhitespace() || raw[i] in NO_OUTPUT_LEAD)) i++
-            if (i < raw.length && (raw[i] == '(' || raw[i] == '（')) {
+            if (i < raw.length && raw[i] in "(（[【") {
                 i++
                 while (i < raw.length && raw[i].isWhitespace()) i++
             }
-            return noOutputWordList.any { raw.regionMatches(i, it, 0, minOf(it.length, raw.length - i), ignoreCase = true) }
+            return (noOutputWordList + silenceBareList).any { raw.regionMatches(i, it, 0, minOf(it.length, raw.length - i), ignoreCase = true) }
         }
 
         /** Words streamed so far that may still end up as the whole sentinel ("（", "(no out"). */
@@ -550,7 +559,17 @@ data class ChatMessage(
                 val rest = lower.substring(w.length)
                 if ((if (bracketed) noOutputStrayRest else noOutputTrail).matches(rest)) return true
             }
-            return false
+            return couldBecomeSilenceMarker(raw)
+        }
+
+        /** [couldBecomeNoOutputSentinel] for the machine markers: "[", "[SIL", "NO_". */
+        private fun couldBecomeSilenceMarker(raw: String): Boolean {
+            var t = raw.replaceFirst(noOutputLead, "")
+            val bracketed = t.isNotEmpty() && t[0] in "[【(（"
+            if (bracketed) t = t.substring(1).trimStart(' ', '\t')
+            return (if (bracketed) silenceBracketedList else silenceBareList).any { w ->
+                w.startsWith(t) || t.startsWith(w) && (if (bracketed) silenceBracketedRest else noOutputTrail).matches(t.substring(w.length))
+            }
         }
 
         fun from(json: JsonValue?): ChatMessage? {
