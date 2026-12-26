@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yetone/alma/server-go/internal/deviceprofiles"
 	"github.com/yetone/alma/server-go/internal/jsonx"
 )
 
@@ -168,6 +169,26 @@ func (s *Service) pickModel() any {
 	return nil
 }
 
+// withFailover is the model and effort a run starts with: the job's, or the
+// fallback device-profiles.json names while the model's provider is
+// unreachable. The frame would get the same rewrite on /ws/threads
+// (deviceprofiles.ApplyFrameFailover); resolved here, the run's thread is
+// created with the model that answers in it.
+func withFailover(model any, effort string) (any, string) {
+	m, ok := model.(string)
+	if !ok {
+		return model, effort
+	}
+	fallback, fallbackEffort, failedOver := deviceprofiles.ResolveModel(m)
+	if !failedOver {
+		return model, effort
+	}
+	if fallbackEffort != "" {
+		effort = fallbackEffort
+	}
+	return fallback, effort
+}
+
 func (s *Service) executeIsolated(t *task, job any, retryCount int) error {
 	if !s.wsConnect(t) {
 		return fmt.Errorf("WebSocket not connected")
@@ -216,6 +237,7 @@ func (s *Service) executeIsolated(t *task, job any, retryCount int) error {
 			meta.Set("cronFor", deliverThread)
 		}
 	}
+	model, effort = withFailover(model, effort)
 	threadID, err := s.createThread(title, model, workspaceID, meta, effort)
 	if err != nil {
 		return err
@@ -334,6 +356,7 @@ func (s *Service) executeMainSession(t *task, job any, retryCount int) error {
 			effort = normalizeReasoningEffort(bot.ReasoningEffort)
 		}
 	}
+	model, effort = withFailover(model, effort)
 	side, err := s.createThread("⏰ Cron: "+toStr(get(job, "name")), model, nullIfFalsy(workspaceID), meta, effort)
 	if err != nil {
 		return err
