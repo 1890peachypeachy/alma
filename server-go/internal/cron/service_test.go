@@ -354,30 +354,60 @@ func TestRunTimeLimitSelection(t *testing.T) {
 	}
 }
 
+func TestMaxRuntimeSelection(t *testing.T) {
+	for _, c := range []struct {
+		payload, settings string
+		want              float64
+	}{
+		{`{}`, `null`, 0},
+		{`{"timeoutSeconds":600}`, `{"cron":{"defaultTimeoutSeconds":1800}}`, 0},
+		{`{}`, `{"cron":{"maxRuntimeSeconds":7200}}`, 7200},
+		{`{"maxRuntimeSeconds":3600}`, `{"cron":{"maxRuntimeSeconds":7200}}`, 3600},
+		{`{"maxRuntimeSeconds":0}`, `{"cron":{"maxRuntimeSeconds":7200}}`, 0},
+		{`{"maxRuntimeSeconds":null}`, `{"cron":{"maxRuntimeSeconds":7200}}`, 7200},
+		// an invalid value never disables the global cap
+		{`{"maxRuntimeSeconds":-5}`, `{"cron":{"maxRuntimeSeconds":7200}}`, 7200},
+		{`{}`, `{"cron":{"maxRuntimeSeconds":"2h"}}`, 0},
+	} {
+		if got := resolveMaxRuntimeSeconds(mustParse(t, c.payload), mustParse(t, c.settings)); got != c.want {
+			t.Errorf("resolveMaxRuntimeSeconds(%s, %s) = %v, want %v", c.payload, c.settings, got, c.want)
+		}
+	}
+}
+
 func TestStuckRunDetection(t *testing.T) {
 	const start = 1_000_000
 	yes := func() bool { return true }
 	no := func() bool { return false }
 	info := &activeGen{startedAt: start, lastActivityAt: start + 599_000}
-	if v := evaluateActiveGeneration(info, start+599_999, 600, yes); v != nil {
-		t.Errorf("before the limit: %+v", v)
+	if v := evaluateActiveGeneration(info, start+599_000+599_999, 600, 0, yes); v != nil {
+		t.Errorf("active past the limit, idle for less than it: %+v", v)
 	}
-	if v := evaluateActiveGeneration(info, start+600_000, 600, yes); v == nil || !v.timeout || v.limit != 600 {
-		t.Errorf("at the limit, still streaming: %+v", v)
+	if v := evaluateActiveGeneration(info, start+599_000+600_000, 600, 0, yes); v == nil || !v.timeout || v.capped || v.limit != 600 || v.idleMS != 600_000 {
+		t.Errorf("idle for the limit: %+v", v)
+	}
+	busy := &activeGen{startedAt: start, lastActivityAt: start + 3600_000}
+	if v := evaluateActiveGeneration(busy, start+3600_000-1, 600, 3600, yes); v != nil {
+		t.Errorf("before the cap: %+v", v)
+	}
+	for _, idle := range []float64{600, 0} {
+		if v := evaluateActiveGeneration(busy, start+3600_000, idle, 3600, yes); v == nil || !v.capped || v.timeout || v.limit != 3600 {
+			t.Errorf("busy at the cap (inactivity limit %v): %+v", idle, v)
+		}
 	}
 	quiet := &activeGen{startedAt: start, lastActivityAt: start}
-	if v := evaluateActiveGeneration(quiet, start+48*3600_000, 0, yes); v != nil {
+	if v := evaluateActiveGeneration(quiet, start+48*3600_000, 0, 0, yes); v != nil {
 		t.Errorf("no limit, generating: %+v", v)
 	}
 	ended := &activeGen{startedAt: start, lastActivityAt: start + 60_000}
-	if v := evaluateActiveGeneration(ended, start+60_000+orphanedRunIdleMS-1, 0, no); v != nil {
+	if v := evaluateActiveGeneration(ended, start+60_000+orphanedRunIdleMS-1, 0, 0, no); v != nil {
 		t.Errorf("inside the idle grace: %+v", v)
 	}
-	if v := evaluateActiveGeneration(ended, start+60_000+orphanedRunIdleMS, 0, no); v == nil || v.timeout || v.idleMS != orphanedRunIdleMS {
+	if v := evaluateActiveGeneration(ended, start+60_000+orphanedRunIdleMS, 0, 0, no); v == nil || v.timeout || v.idleMS != orphanedRunIdleMS {
 		t.Errorf("orphaned: %+v", v)
 	}
 	settling := &activeGen{startedAt: start, lastActivityAt: start, settling: true}
-	if v := evaluateActiveGeneration(settling, start+10*3600_000, 600, no); v != nil {
+	if v := evaluateActiveGeneration(settling, start+10*3600_000, 600, 3600, no); v != nil {
 		t.Errorf("settling: %+v", v)
 	}
 }
@@ -1300,7 +1330,7 @@ func TestTimeLimitStopsRunAndSendsNotice(t *testing.T) {
 	}
 	r := h.runs(job)[0]
 	if r["id"] != info.runID || r["completedAt"] == nil || r["result"] != nil ||
-		!regexp.MustCompile(`^Timed out after 10m \(time limit 10m;.*generation stopped \[Failure Notice Sent\]$`).MatchString(toStr(r["error"])) {
+		!regexp.MustCompile(`^Timed out after 10m without activity \(inactivity limit 10m; ran 10m\) — generation stopped \[Failure Notice Sent\]$`).MatchString(toStr(r["error"])) {
 		t.Fatalf("run %v", r)
 	}
 	if h.job(job).Val("lastRunResult") != r["error"] {
@@ -1352,8 +1382,142 @@ func TestRaisingTheLimitExtendsARunningRun(t *testing.T) {
 		t.Fatalf("timeoutSeconds: null kept")
 	}
 	h.cleanup()
-	if !strings.Contains(toStr(h.runError(job)), "Timed out after 10m") {
+	if !strings.Contains(toStr(h.runError(job)), "Timed out after 5h5m without activity (inactivity limit 10m") {
 		t.Fatalf("run error %v", h.runError(job))
+	}
+}
+
+// delta is a stream event of the run's thread.
+func (h *harness) delta(threadID string) {
+	h.wsEvent("message_delta", mkObj("threadId", threadID, "messageId", "m", "deltas", []any{}))
+}
+
+func TestAnActiveRunOutlivesTheLimitUntilItStalls(t *testing.T) {
+	h := newHarness(t)
+	job := h.longResearch("")
+	h.runNow(job)
+	info := h.active(job)
+	const min = int64(60_000)
+	// Two hours of work, never quiet for 10 minutes.
+	for m := int64(9); m <= 120; m += 9 {
+		h.at(m * min)
+		if h.active(job) == nil {
+			t.Fatalf("an active run ended at %dm: %v", m, h.runError(job))
+		}
+		h.delta(info.threadID)
+	}
+	const last = 117 * min
+	h.at(last + 10*min - 1)
+	if h.active(job) == nil || len(h.opsOf("deliver")) != 0 {
+		t.Fatalf("ended before 10m without activity")
+	}
+	h.at(last + 10*min)
+	if h.active(job) != nil {
+		t.Fatalf("a stalled run is still active")
+	}
+	if e := toStr(h.runError(job)); !strings.HasPrefix(e, "Timed out after 10m without activity (inactivity limit 10m; ran 2h7m)") {
+		t.Fatalf("run error %v", e)
+	}
+	if !eqStrings(h.sentTypes(), []string{"generate_response", "stop_generation"}) {
+		t.Fatalf("sent %v", h.sentTypes())
+	}
+}
+
+func TestWhatCountsAsActivity(t *testing.T) {
+	for _, c := range []struct {
+		name, typ string
+		data      func(tid string) *jsonx.Object
+		counts    bool
+	}{
+		{"stream chunk or tool step", "message_delta", func(tid string) *jsonx.Object { return mkObj("threadId", tid) }, true},
+		{"stored message", "message_updated", func(tid string) *jsonx.Object { return mkObj("threadId", tid) }, true},
+		{"generation start", "thread_generating", func(tid string) *jsonx.Object { return mkObj("id", tid, "isGenerating", true) }, true},
+		{"subagent start", "subagent_message_added", func(tid string) *jsonx.Object { return mkObj("context", mkObj("threadId", tid)) }, true},
+		{"subagent chunk", "subagent_message_delta", func(tid string) *jsonx.Object { return mkObj("context", mkObj("threadId", tid)) }, true},
+		{"subagent end", "subagent_message_completed", func(tid string) *jsonx.Object { return mkObj("context", mkObj("threadId", tid)) }, true},
+		{"generation stop", "thread_generating", func(tid string) *jsonx.Object { return mkObj("id", tid, "isGenerating", false) }, false},
+		{"another thread", "message_delta", func(string) *jsonx.Object { return mkObj("threadId", "other") }, false},
+		{"another thread's subagent", "subagent_message_delta", func(string) *jsonx.Object { return mkObj("context", mkObj("threadId", "other")) }, false},
+		{"unrelated event", "thread_updated", func(tid string) *jsonx.Object { return mkObj("id", tid, "threadId", tid) }, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t)
+			job := h.longResearch("")
+			h.runNow(job)
+			h.at(300_000)
+			h.wsEvent(c.typ, c.data(h.active(job).threadID))
+			h.at(600_000)
+			if got := h.active(job) != nil; got != c.counts {
+				t.Fatalf("alive at 10m: %v, want %v", got, c.counts)
+			}
+		})
+	}
+}
+
+func TestMaxRuntimeEndsABusyRun(t *testing.T) {
+	h := newHarness(t)
+	h.setSettings(`{"chat":{"defaultModel":"test:model"},"cron":{"maxRuntimeSeconds":1200}}`)
+	global := h.longResearch("")
+	own := h.longResearch(`"maxRuntimeSeconds":1800,"timeoutSeconds":0`)
+	uncapped := h.longResearch(`"maxRuntimeSeconds":0`)
+	jobs := []*jsonx.Object{global, own, uncapped}
+	for _, j := range jobs {
+		h.runNow(j)
+	}
+	// busyTo keeps every run streaming up to ms, then runs the watchdog.
+	busyTo := func(ms int64) {
+		h.clock.Store(t0 + ms)
+		for _, j := range jobs {
+			if a := h.active(j); a != nil {
+				h.delta(a.threadID)
+			}
+		}
+		h.cleanup()
+	}
+	busyTo(1_199_000)
+	if h.active(global) == nil || h.active(own) == nil || h.active(uncapped) == nil {
+		t.Fatalf("ended before the cap")
+	}
+	busyTo(1_200_000)
+	if h.active(global) != nil || !strings.HasPrefix(toStr(h.runError(global)), "Timed out after 20m (maximum run time 20m; last activity 0s before) — generation stopped") {
+		t.Fatalf("global cap: %v", h.runError(global))
+	}
+	h.eventually("the notice", func() bool { return len(h.opsOf("deliver")) == 1 })
+	if text := toStr(h.opsOf("deliver")[0].Val("text")); !strings.Contains(text, "maximum run time of 20m") ||
+		!strings.Contains(text, "alma cron update "+toStr(global.Val("id"))[:8]+" --max-runtime") {
+		t.Fatalf("notice %q", text)
+	}
+	busyTo(1_799_000)
+	if h.active(own) == nil {
+		t.Fatalf("own cap ended early")
+	}
+	busyTo(1_800_000)
+	if h.active(own) != nil || !strings.HasPrefix(toStr(h.runError(own)), "Timed out after 30m (maximum run time 30m") {
+		t.Fatalf("own cap: %v", h.runError(own))
+	}
+	busyTo(2_300_000)
+	if h.active(uncapped) == nil {
+		t.Fatalf("maxRuntimeSeconds 0 did not lift the global cap: %v", h.runError(uncapped))
+	}
+}
+
+func TestMaxRuntimeValidationAndReset(t *testing.T) {
+	h := newHarness(t)
+	if _, err := h.add(`{"name":"x","scheduleType":"every","schedule":"5m","payload":{"maxRuntimeSeconds":10}}`); err == nil || !strings.Contains(err.Error(), "maxRuntimeSeconds must be") {
+		t.Fatalf("add: %v", err)
+	}
+	job := h.longResearch(`"maxRuntimeSeconds":7200`)
+	if _, err := h.update(job.Val("id"), `{"payload":{"maxRuntimeSeconds":100000}}`); err == nil || !strings.Contains(err.Error(), "maxRuntimeSeconds must be") {
+		t.Fatalf("update: %v", err)
+	}
+	if got := get(h.job(job).Val("payload"), "maxRuntimeSeconds"); got != 7200.0 {
+		t.Fatalf("a rejected update changed the cap: %v", got)
+	}
+	if _, err := h.update(job.Val("id"), `{"payload":{"maxRuntimeSeconds":null}}`); err != nil {
+		t.Fatal(err)
+	}
+	if h.job(job).Val("payload").(*jsonx.Object).Has("maxRuntimeSeconds") {
+		t.Fatalf("maxRuntimeSeconds: null kept")
 	}
 }
 

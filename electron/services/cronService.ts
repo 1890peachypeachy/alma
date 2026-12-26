@@ -52,9 +52,13 @@ export interface CronJobPayload {
     deliveryPlatform?: DeliveryPlatform;
     /** Timezone for cron schedule, e.g. "Asia/Shanghai" */
     timezone?: string;
-    /** Time limit for one run, in seconds. 0 = no limit; null/absent = the
-     * global default (settings `cron.defaultTimeoutSeconds`, else 600). */
+    /** Inactivity limit of a run, in seconds: it is stopped after this long
+     * with no activity. 0 = no limit; null/absent = the global default
+     * (settings `cron.defaultTimeoutSeconds`, else 600). */
     timeoutSeconds?: number | null;
+    /** Wall-clock cap of a run, in seconds, however busy it is. 0 = no cap;
+     * null/absent = settings `cron.maxRuntimeSeconds`, else no cap. */
+    maxRuntimeSeconds?: number | null;
     /** The personal agent's own check-in routine (personalAgent.syncCheckIn). */
     personalCheckIn?: boolean;
     /** The in-flight message of the turn that ran `alma cron add` (ALMA_MESSAGE_ID); resolved to `replyTo` on create. */
@@ -243,14 +247,14 @@ function getDeliveryPlatform(payload?: CronJobPayload): DeliveryPlatform {
     throw new Error('deliveryPlatform must be telegram, discord, weixin, feishu or lark');
 }
 
-// ── Run time limit ──
+// ── Run time limits ──
 //
-// A run that outlives its limit is stopped and reported as failed. The limit
-// is wall-clock on purpose: it is the user's budget for one run, and an agent
-// that keeps streaming (a tool loop) is exactly what it has to bound. A run
-// that is merely long is solved by raising the limit, per job or globally.
-// Stream activity is tracked separately, to release a run whose generation
-// already ended without its completion event (see evaluateActiveGeneration).
+// A run that hits a limit is stopped and reported as failed. timeoutSeconds
+// is an inactivity limit (as Hermes's HERMES_CRON_TIMEOUT): a run that keeps
+// working may take longer, one that stalls may not. An agent stuck in a busy
+// tool loop is what the opt-in wall-clock cap, maxRuntimeSeconds, is for.
+// Stream activity also releases a run whose generation already ended without
+// its completion event (see evaluateActiveGeneration).
 export const DEFAULT_CRON_TIMEOUT_SECONDS = 600;
 export const MIN_CRON_TIMEOUT_SECONDS = 30;
 // One day: a run blocks every later tick of its job, and the watchdog's
@@ -292,6 +296,27 @@ export function resolveTimeoutSeconds(
         }
     }
     return DEFAULT_CRON_TIMEOUT_SECONDS;
+}
+
+/** The wall-clock cap of a run: the job's own, else the global setting, else none (0). */
+export function resolveMaxRuntimeSeconds(payload: CronJobPayload | undefined, settings: { cron?: { maxRuntimeSeconds?: unknown } } | null | undefined): number {
+    const own = payload?.maxRuntimeSeconds;
+    if (own !== undefined && own !== null) {
+        try {
+            return validateTimeoutSeconds(own, 'maxRuntimeSeconds') as number;
+        } catch {
+            // Hand-edited jobs.json: fall through to the global cap.
+        }
+    }
+    const global = settings?.cron?.maxRuntimeSeconds;
+    if (global !== undefined && global !== null) {
+        try {
+            return validateTimeoutSeconds(global, 'cron.maxRuntimeSeconds') as number;
+        } catch {
+            console.warn(`[CronService] Ignoring invalid cron.maxRuntimeSeconds: ${JSON.stringify(global)}`);
+        }
+    }
+    return 0;
 }
 
 export function formatSeconds(seconds: number): string {
@@ -387,21 +412,24 @@ export function recentConversation(
     return recent.map((s, i) => `${s.role}: ${clipMiddle(s.text, i === last ? lastReplyAt : clipAt)}`).join('\n');
 }
 
-export type StuckVerdict = { kind: 'timeout'; limitSeconds: number } | { kind: 'orphaned'; idleMs: number };
+export type StuckVerdict = { kind: 'timeout'; limitSeconds: number } | { kind: 'capped'; limitSeconds: number } | { kind: 'orphaned'; idleMs: number };
 
 /**
- * Whether an active run must be ended now. A run over its limit is timed out
- * however busy it is. Without a limit (or below it), a run is only released
+ * Whether an active run must be ended now: at its wall-clock cap however busy
+ * it is, or after limitSeconds without activity. 0 turns either off. Short of
+ * both, a run is only released
  * when the backend no longer generates in its thread AND nothing has streamed
  * for ORPHANED_RUN_IDLE_MS — a lost completion event, not a slow run.
  */
 export function evaluateActiveGeneration(
     info: Pick<ActiveGeneration, 'startedAt' | 'lastActivityAt' | 'settling'>,
-    opts: { now: number; limitSeconds: number; isThreadGenerating: () => boolean }
+    opts: { now: number; limitSeconds: number; maxRuntimeSeconds?: number; isThreadGenerating: () => boolean }
 ): StuckVerdict | null {
     if (info.settling) return null;
-    if (opts.limitSeconds > 0 && opts.now - info.startedAt >= opts.limitSeconds * 1000) return { kind: 'timeout', limitSeconds: opts.limitSeconds };
+    const maxRuntimeSeconds = opts.maxRuntimeSeconds ?? 0;
+    if (maxRuntimeSeconds > 0 && opts.now - info.startedAt >= maxRuntimeSeconds * 1000) return { kind: 'capped', limitSeconds: maxRuntimeSeconds };
     const idleMs = opts.now - (info.lastActivityAt ?? info.startedAt);
+    if (opts.limitSeconds > 0 && idleMs >= opts.limitSeconds * 1000) return { kind: 'timeout', limitSeconds: opts.limitSeconds };
     if (idleMs >= ORPHANED_RUN_IDLE_MS && !opts.isThreadGenerating()) return { kind: 'orphaned', idleMs };
     return null;
 }
@@ -935,7 +963,7 @@ export class CronService {
         }
     }
 
-    private readSettings(): { cron?: { defaultTimeoutSeconds?: unknown } } | null {
+    private readSettings(): { cron?: { defaultTimeoutSeconds?: unknown; maxRuntimeSeconds?: unknown } } | null {
         try {
             const row = databaseService.getSettings();
             return row?.settingsData ? JSON.parse(row.settingsData) : null;
@@ -944,7 +972,7 @@ export class CronService {
         }
     }
 
-    /** The time limit (seconds, 0 = none) that applies to a job's runs right now. */
+    /** The inactivity limit (seconds, 0 = none) that applies to a job's runs right now. */
     getJobTimeoutSeconds(job: Pick<CronJobRecord, 'payload'> | null): number {
         return resolveTimeoutSeconds(job?.payload, this.readSettings());
     }
@@ -954,6 +982,7 @@ export class CronService {
         return evaluateActiveGeneration(info, {
             now,
             limitSeconds: this.getJobTimeoutSeconds(this.getJob(info.jobId)),
+            maxRuntimeSeconds: resolveMaxRuntimeSeconds(this.getJob(info.jobId)?.payload, this.readSettings()),
             isThreadGenerating: () => {
                 try {
                     return !!databaseService.getThreadById(info.threadId)?.isGenerating;
@@ -981,12 +1010,20 @@ export class CronService {
         this.consumedOneShots.delete(jobId);
 
         const job = this.getJob(jobId);
-        if (verdict.kind === 'timeout') {
+        if (verdict.kind === 'capped') {
             const limit = formatSeconds(verdict.limitSeconds);
-            const error = `Timed out after ${limit} (time limit ${limit}; last activity ${formatSeconds(idleSeconds)} before) — generation stopped`;
+            const error = `Timed out after ${formatSeconds(ageSeconds)} (maximum run time ${limit}; last activity ${formatSeconds(idleSeconds)} before) — generation stopped`;
             const notice = job
-                ? `Timed out after ${limit} and was stopped, so there is no result this time. ` +
-                  `To give it longer: alma cron update ${job.id.slice(0, 8)} --timeout 30m (or --timeout 0 for no limit).`
+                ? `Timed out: it reached its maximum run time of ${limit} and was stopped, so there is no result this time. ` +
+                  `To give it longer: alma cron update ${job.id.slice(0, 8)} --max-runtime 2h (or --max-runtime 0 for no cap).`
+                : error;
+            this.failRun(jobId, error, info.runId, notice);
+        } else if (verdict.kind === 'timeout') {
+            const idle = formatSeconds(idleSeconds);
+            const error = `Timed out after ${idle} without activity (inactivity limit ${formatSeconds(verdict.limitSeconds)}; ran ${formatSeconds(ageSeconds)}) — generation stopped`;
+            const notice = job
+                ? `Timed out after ${idle} without activity and was stopped, so there is no result this time. ` +
+                  `To let it stay quiet longer: alma cron update ${job.id.slice(0, 8)} --timeout 30m (or --timeout 0 for no limit).`
                 : error;
             this.failRun(jobId, error, info.runId, notice);
         } else if (info.recovering) {
@@ -1191,11 +1228,15 @@ export class CronService {
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     private handleWsMessage(msg: { type: string; data: any }): void {
-        if (msg.type === 'message_delta' || msg.type === 'message_added' || msg.type === 'message_updated' || msg.type === 'thread_generating') {
-            // Progress of a run's thread: what tells a lost completion event
-            // apart from a long tool call (see evaluateActiveGeneration).
+        // A subagent streams under its parent's thread, named in context, while
+        // the parent itself is silent: its events are the run's activity too.
+        const subagent = ['subagent_message_added', 'subagent_message_delta', 'subagent_message_completed'].includes(msg.type);
+        if (subagent || msg.type === 'message_delta' || msg.type === 'message_added' || msg.type === 'message_updated' || msg.type === 'thread_generating') {
+            // Progress of a run's thread: what its inactivity limit counts from,
+            // and what tells a lost completion event apart from a long tool call
+            // (see evaluateActiveGeneration).
             if (msg.type === 'thread_generating' && msg.data?.isGenerating !== true) return;
-            const threadId = msg.type === 'thread_generating' ? msg.data?.id : msg.data?.threadId;
+            const threadId = subagent ? msg.data?.context?.threadId : msg.type === 'thread_generating' ? msg.data?.id : msg.data?.threadId;
             if (!threadId) return;
             for (const info of this.activeIsolatedGenerations.values()) if (info.threadId === threadId) info.lastActivityAt = Date.now();
             return;
@@ -1972,6 +2013,7 @@ export class CronService {
     }): CronJobRecord {
         getDeliveryPlatform(opts.payload);
         validateTimeoutSeconds(opts.payload?.timeoutSeconds);
+        validateTimeoutSeconds(opts.payload?.maxRuntimeSeconds, 'maxRuntimeSeconds');
         const normalizedEffort = validateReasoningEffort(opts.payload?.reasoningEffort);
         validateCronTimezone(opts.payload?.timezone);
         if (opts.scheduleType === 'every') validateNativeInterval(parseInterval(opts.schedule));
@@ -2066,6 +2108,7 @@ export class CronService {
         if (!job) return null;
         getDeliveryPlatform({ ...job.payload, ...patch.payload });
         if (patch.payload && 'timeoutSeconds' in patch.payload) validateTimeoutSeconds(patch.payload.timeoutSeconds);
+        if (patch.payload && 'maxRuntimeSeconds' in patch.payload) validateTimeoutSeconds(patch.payload.maxRuntimeSeconds, 'maxRuntimeSeconds');
         const hasEffortPatch = Boolean(patch.payload && 'reasoningEffort' in patch.payload);
         const normalizedEffort = hasEffortPatch ? validateReasoningEffort(patch.payload?.reasoningEffort) : undefined;
         if (patch.payload && 'timezone' in patch.payload) validateCronTimezone(patch.payload.timezone);
@@ -2084,6 +2127,7 @@ export class CronService {
             // Deep merge payload; timeoutSeconds: null and reasoningEffort: null/"" clear back to automatic.
             job.payload = { ...job.payload, ...patch.payload };
             if (job.payload.timeoutSeconds === null) delete job.payload.timeoutSeconds;
+            if (job.payload.maxRuntimeSeconds === null) delete job.payload.maxRuntimeSeconds;
             if (hasEffortPatch) {
                 if (normalizedEffort) job.payload.reasoningEffort = normalizedEffort;
                 else delete job.payload.reasoningEffort;

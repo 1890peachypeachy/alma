@@ -169,6 +169,7 @@ func TestCtCronValidation(t *testing.T) {
 		{map[string]any{"name": "x", "scheduleType": "every", "schedule": "1h", "payload": map[string]any{"deliveryPlatform": "slack"}}, "deliveryPlatform must be telegram, discord, weixin, feishu"},
 		{map[string]any{"name": "x", "scheduleType": "every", "schedule": "1h", "payload": map[string]any{"timeoutSeconds": 5}}, "timeoutSeconds must be 0 (no limit) or a whole number of seconds from 30 to"},
 		{map[string]any{"name": "x", "scheduleType": "every", "schedule": "1h", "payload": map[string]any{"timeoutSeconds": 45.5}}, "timeoutSeconds must be"},
+		{map[string]any{"name": "x", "scheduleType": "every", "schedule": "1h", "payload": map[string]any{"maxRuntimeSeconds": 5}}, "maxRuntimeSeconds must be"},
 	}
 	for _, tc := range cases {
 		r := c.post("/api/cron/jobs", tc.body)

@@ -375,8 +375,10 @@ export interface AppSettings {
 
     // Scheduled tasks (cron jobs). Set with `alma config set cron.defaultTimeoutSeconds 1800`.
     cron?: {
-        /** Time limit for one run when the job sets none: 0 = no limit, else 30..86400. Default 600. */
+        /** Inactivity limit of a run when the job sets none: stopped after this long with no activity. 0 = no limit, else 30..86400. Default 600. */
         defaultTimeoutSeconds?: number;
+        /** Wall-clock cap of a run when the job sets none, however busy it is: 0 = no cap, else 30..86400. Default 0. */
+        maxRuntimeSeconds?: number;
     };
 
     // Discord settings

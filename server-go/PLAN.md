@@ -2224,8 +2224,10 @@ state (bots, task manager, conversation snapshots, the personal agent).
   mac1). Date strings outside what Go parses faithfully go to Node
   (`/__alma_go/cron/date-parse`, V8 `new Date`).
 - **Run state machine:** startRun/recordRun/annotateRun, one-shot
-  consumption, `every` overlap skip, time limits (job → settings
-  `cron.defaultTimeoutSeconds` → 600; 30..86400 or 0), the 15 s watchdog
+  consumption, `every` overlap skip, inactivity limits (job → settings
+  `cron.defaultTimeoutSeconds` → 600; 30..86400 or 0) and the opt-in
+  wall-clock cap (job `maxRuntimeSeconds` → settings
+  `cron.maxRuntimeSeconds` → none), the 15 s watchdog
   (timeout and orphaned verdicts, same error and notice texts), retries
   (3, (n+1)*5 s), failure notices, the 4000-char result cap, the 100-run
   history cap, startup closing of open runs, and missed one-shots on

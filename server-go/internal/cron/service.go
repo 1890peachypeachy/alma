@@ -245,7 +245,12 @@ func (s *Service) readSettings() *jsonx.Object {
 	return o
 }
 
-// ── Run time limit ──
+// ── Run time limits ──
+//
+// timeoutSeconds is an inactivity limit (as Hermes's HERMES_CRON_TIMEOUT): a
+// run is stopped when nothing happened in it for that long, so a run that
+// keeps working may take longer. maxRuntimeSeconds is the opt-in wall-clock
+// cap that ends a run however busy it is; without one there is none.
 
 func validateTimeoutSeconds(v any, label string) error {
 	if nullish(v) {
@@ -271,6 +276,23 @@ func resolveTimeoutSeconds(payload any, settings any) float64 {
 		log.Printf("[CronService] Ignoring invalid cron.defaultTimeoutSeconds: %s", jsonx.MarshalString(global))
 	}
 	return defaultTimeoutSeconds
+}
+
+// resolveMaxRuntimeSeconds is the wall-clock cap of a run: the job's own,
+// else the global setting, else none (0). Invalid values are skipped.
+func resolveMaxRuntimeSeconds(payload any, settings any) float64 {
+	own := get(payload, "maxRuntimeSeconds")
+	if !nullish(own) && validateTimeoutSeconds(own, "maxRuntimeSeconds") == nil {
+		return own.(float64)
+	}
+	global := get(get(settings, "cron"), "maxRuntimeSeconds")
+	if !nullish(global) {
+		if validateTimeoutSeconds(global, "cron.maxRuntimeSeconds") == nil {
+			return global.(float64)
+		}
+		log.Printf("[CronService] Ignoring invalid cron.maxRuntimeSeconds: %s", jsonx.MarshalString(global))
+	}
+	return 0
 }
 
 var validReasoningEfforts = map[string]bool{
@@ -329,19 +351,26 @@ func (s *Service) applyDefaultTimezone(scheduleType any, payload any) *jsonx.Obj
 }
 
 type verdict struct {
-	timeout bool
+	timeout bool // idle for the inactivity limit
+	capped  bool // reached the wall-clock cap
 	limit   float64
 	idleMS  int64
 }
 
-func evaluateActiveGeneration(info *activeGen, now int64, limitSeconds float64, generating func() bool) *verdict {
+// evaluateActiveGeneration is whether an active run must end now: at its
+// wall-clock cap however busy it is, after limitSeconds without activity, or
+// when its generation is over and the end event was lost. 0 turns a limit off.
+func evaluateActiveGeneration(info *activeGen, now int64, limitSeconds, maxRuntimeSeconds float64, generating func() bool) *verdict {
 	if info.settling {
 		return nil
 	}
-	if limitSeconds > 0 && float64(now-info.startedAt) >= limitSeconds*1000 {
-		return &verdict{timeout: true, limit: limitSeconds}
-	}
 	idle := now - info.lastActivityAt
+	if maxRuntimeSeconds > 0 && float64(now-info.startedAt) >= maxRuntimeSeconds*1000 {
+		return &verdict{capped: true, limit: maxRuntimeSeconds, idleMS: idle}
+	}
+	if limitSeconds > 0 && float64(idle) >= limitSeconds*1000 {
+		return &verdict{timeout: true, limit: limitSeconds, idleMS: idle}
+	}
 	if idle >= orphanedRunIdleMS && !generating() {
 		return &verdict{idleMS: idle}
 	}
@@ -404,8 +433,8 @@ func (s *Service) evaluateRun(info *activeGen, now int64) *verdict {
 	if info.snoozedUntil > 0 && now < info.snoozedUntil+60_000 {
 		return nil
 	}
-	limit := resolveTimeoutSeconds(get(s.getJob(info.jobID), "payload"), s.readSettings())
-	return evaluateActiveGeneration(info, now, limit, func() bool { return s.threadGenerating(info.threadID) })
+	payload, settings := get(s.getJob(info.jobID), "payload"), s.readSettings()
+	return evaluateActiveGeneration(info, now, resolveTimeoutSeconds(payload, settings), resolveMaxRuntimeSeconds(payload, settings), func() bool { return s.threadGenerating(info.threadID) })
 }
 
 // ── Lifecycle ──
@@ -603,7 +632,9 @@ func (s *Service) endStuckRun(t *task, jobID any, info *activeGen, v *verdict, n
 	idle := float64(now-info.lastActivityAt) / 1000
 	kind := "orphaned"
 	if v.timeout {
-		kind = "timeout"
+		kind = "inactivity timeout"
+	} else if v.capped {
+		kind = "maximum run time"
 	}
 	log.Printf("[CronService] Ending run of job %q (%s; thread: %s, age: %ss, idle: %ss)", toStr(jobID), kind, info.threadID,
 		jsonx.FormatNumber(jsRound(age)), jsonx.FormatNumber(jsRound(idle)))
@@ -615,9 +646,12 @@ func (s *Service) endStuckRun(t *task, jobID any, info *activeGen, v *verdict, n
 	delete(s.active, k)
 	delete(s.consumed, k)
 	job := s.getJob(jobID)
-	if v.timeout {
+	if v.timeout || v.capped {
 		limit := formatSeconds(v.limit)
-		errText := fmt.Sprintf("Timed out after %s (time limit %s; last activity %s before) — generation stopped", limit, limit, formatSeconds(idle))
+		errText := fmt.Sprintf("Timed out after %s without activity (inactivity limit %s; ran %s) — generation stopped", formatSeconds(idle), limit, formatSeconds(age))
+		if v.capped {
+			errText = fmt.Sprintf("Timed out after %s (maximum run time %s; last activity %s before) — generation stopped", formatSeconds(age), limit, formatSeconds(idle))
+		}
 		notice := errText
 		if job != nil {
 			id := toStr(get(job, "id"))
@@ -625,7 +659,11 @@ func (s *Service) endStuckRun(t *task, jobID any, info *activeGen, v *verdict, n
 			if len(u) > 8 {
 				id = fromUnits(u[:8])
 			}
-			notice = fmt.Sprintf("Timed out after %s and was stopped, so there is no result this time. To give it longer: alma cron update %s --timeout 30m (or --timeout 0 for no limit).", limit, id)
+			if v.capped {
+				notice = fmt.Sprintf("Timed out: it reached its maximum run time of %s and was stopped, so there is no result this time. To give it longer: alma cron update %s --max-runtime 2h (or --max-runtime 0 for no cap).", limit, id)
+			} else {
+				notice = fmt.Sprintf("Timed out after %s without activity and was stopped, so there is no result this time. To let it stay quiet longer: alma cron update %s --timeout 30m (or --timeout 0 for no limit).", formatSeconds(idle), id)
+			}
 		}
 		s.failRun(t, jobID, errText, info.runID, notice)
 	} else if info.recovering {

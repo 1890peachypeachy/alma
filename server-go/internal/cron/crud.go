@@ -28,6 +28,9 @@ func (s *Service) addJob(t *task, opts any) (*jsonx.Object, error) {
 	if err := validateTimeoutSeconds(get(payload, "timeoutSeconds"), "timeoutSeconds"); err != nil {
 		return nil, err
 	}
+	if err := validateTimeoutSeconds(get(payload, "maxRuntimeSeconds"), "maxRuntimeSeconds"); err != nil {
+		return nil, err
+	}
 	effort, err := validateReasoningEffort(get(payload, "reasoningEffort"))
 	if err != nil {
 		return nil, err
@@ -168,6 +171,11 @@ func (s *Service) updateJob(t *task, id any, patch any) (*jsonx.Object, error) {
 			return nil, err
 		}
 	}
+	if pp := get(patch, "payload"); truthy(pp) && hasIn(pp, "maxRuntimeSeconds") {
+		if err := validateTimeoutSeconds(get(pp, "maxRuntimeSeconds"), "maxRuntimeSeconds"); err != nil {
+			return nil, err
+		}
+	}
 	var (
 		hasEffortPatch bool
 		effortPatch    string
@@ -228,6 +236,9 @@ func (s *Service) updateJob(t *task, id any, patch any) (*jsonx.Object, error) {
 		assign(p, pp)
 		if v, ok := p.Get("timeoutSeconds"); ok && v == nil {
 			p.Delete("timeoutSeconds")
+		}
+		if v, ok := p.Get("maxRuntimeSeconds"); ok && v == nil {
+			p.Delete("maxRuntimeSeconds")
 		}
 		if v, ok := p.Get("threadId"); ok && v == nil {
 			p.Delete("threadId") // back to following the main conversation

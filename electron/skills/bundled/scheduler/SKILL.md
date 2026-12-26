@@ -41,17 +41,21 @@ alma cron add "Watch my inbox" every "1h" --mode isolated --prompt "Check for ne
 alma cron add "Deep research digest" cron "0 9 * * *" --mode isolated --model providerId:modelId --reasoning-effort high --prompt "Analyze today's most important AI papers" --deliver-to CHAT_ID
 
 # Update an existing job (change prompt, schedule, deliver-to, model, reasoning effort, timezone, time limit, etc.)
-alma cron update <job-id> [--prompt "new prompt"] [--schedule "new schedule"] [--deliver-to CHAT_ID] [--name "new name"] [--model MODEL] [--reasoning-effort off|low|medium|high|xhigh|max|ultra|persistent|auto] [--timezone "Area/City"] [--timeout 30m]
+alma cron update <job-id> [--prompt "new prompt"] [--schedule "new schedule"] [--deliver-to CHAT_ID] [--name "new name"] [--model MODEL] [--reasoning-effort off|low|medium|high|xhigh|max|ultra|persistent|auto] [--timezone "Area/City"] [--timeout 30m] [--max-runtime 2h]
 
 # Change thinking depth (or reset back to automatic)
 alma cron update <job-id> --reasoning-effort xhigh
 alma cron update <job-id> --reasoning-effort auto
 
-# Give a long-running task more time per run (or --timeout 0 for no limit, --timeout default to reset)
+# Let a task stay quiet longer before it counts as stalled (or --timeout 0 for no limit, --timeout default to reset)
 alma cron update <job-id> --timeout 1h
 
-# Change the default time limit for every job that sets none (seconds; default 600)
+# Stop a run after 2 hours however busy it is (or --max-runtime 0 for no cap, --max-runtime default to reset)
+alma cron update <job-id> --max-runtime 2h
+
+# Change the defaults for every job that sets none (seconds; inactivity limit 600, no cap)
 alma config set cron.defaultTimeoutSeconds 1800
+alma config set cron.maxRuntimeSeconds 7200
 
 # Run a job immediately
 alma cron run <job-id>
@@ -85,7 +89,8 @@ alma cron remove <job-id>
 - `--model MODEL`: model override for this job
 - `--reasoning-effort LEVEL` (alias `--effort LEVEL`): thinking depth / reasoning effort for this job — `off`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`, or `persistent` (`auto`/`default` on update clears it back to automatic). Always pass `--reasoning-effort` whenever the user asks for a specific thinking depth on a scheduled task (e.g., "用 high 思考深度" / "use max reasoning effort"). When omitted, `main` mode inherits the target conversation's thinking depth (else the workspace/default), and `isolated` mode uses the default workspace's setting (else `medium`).
 - `--timezone "Area/City"`: override the timezone for cron jobs; defaults to the local system timezone
-- `--timeout DURATION`: time limit for one run — `90` (seconds), `45s`, `30m`, `2h`; 30s to 24h, or `0`/`none` for no limit; `default` (update only) clears it. Without it the job uses `cron.defaultTimeoutSeconds` (600 s unless set). The limit counts wall-clock time from the start of the run, and a change applies to a run already in progress. A run that hits it is stopped and recorded as failed (`alma cron history`), and if the job has `--deliver-to` a "timed out" failure notice is sent there. Any other failed run (generation error after retries, no result) sends a failure notice the same way. Set a longer limit up front for tasks you expect to take more than 10 minutes (large research, builds, many tool calls).
+- `--timeout DURATION`: inactivity limit — `90` (seconds), `45s`, `30m`, `2h`; 30s to 24h, or `0`/`none` for no limit; `default` (update only) clears it. Without it the job uses `cron.defaultTimeoutSeconds` (600 s unless set). The limit counts from the run's last activity (streamed text, tool calls and their output, subagent work), so a run that keeps working may take longer than it, and one that stalls is stopped. A change applies to a run already in progress. A run that hits it is stopped and recorded as failed (`alma cron history`), and if the job has `--deliver-to` a "timed out" failure notice is sent there. Any other failed run (generation error after retries, no result) sends a failure notice the same way. Set a longer limit up front for tasks with a single step that prints nothing for more than 10 minutes (a long quiet build or download).
+- `--max-runtime DURATION`: wall-clock cap on one run, however busy it is (same format; `0`/`none` for no cap, `default` on update clears it). Without it the job uses `cron.maxRuntimeSeconds` (no cap unless set). Use it when the user gives a run a time budget.
 
 ### Follow-up Checks Toward One Goal
 

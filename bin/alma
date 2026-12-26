@@ -1095,8 +1095,6 @@ async function validateDeliverTo(value, platform = 'telegram') {
     }
 }
 
-// --timeout for cron jobs: "90" (seconds), "45s", "30m", "2h"; "0"/"none" = no
-// limit; "default" = back to cron.defaultTimeoutSeconds (600 s unless set).
 /** on/off for a flag that may stand alone: true, false, or undefined when the next word is not one. */
 function cronOnOff(raw) {
     if (['on', 'true', 'yes'].includes(raw)) return true;
@@ -1112,7 +1110,10 @@ function parseCronMcp(raw) {
     return [...new Set(value.split(',').map(s => s.trim()).filter(Boolean))];
 }
 
-function parseCronTimeout(raw) {
+// --timeout (inactivity) and --max-runtime (wall clock) for cron jobs: "90"
+// (seconds), "45s", "30m", "2h"; "0"/"none" = no limit; "default" = back to
+// cron.defaultTimeoutSeconds (600 s unless set) / cron.maxRuntimeSeconds (none).
+function parseCronTimeout(raw, flag = '--timeout') {
     const value = String(raw ?? '')
         .trim()
         .toLowerCase();
@@ -1120,12 +1121,12 @@ function parseCronTimeout(raw) {
     if (value === 'none' || value === 'off' || value === '0') return 0;
     const match = value.match(/^(\d+)(s|m|h)?$/);
     if (!match) {
-        console.error(`❌ --timeout must be seconds or a duration like 45s, 30m, 2h; 0/none for no limit; default to use the global default`);
+        console.error(`❌ ${flag} must be seconds or a duration like 45s, 30m, 2h; 0/none for no limit; default to use the global default`);
         process.exit(1);
     }
     const seconds = parseInt(match[1], 10) * (match[2] === 'h' ? 3600 : match[2] === 'm' ? 60 : 1);
     if (seconds !== 0 && (seconds < 30 || seconds > 86400)) {
-        console.error('❌ --timeout must be between 30s and 24h (or 0/none for no limit)');
+        console.error(`❌ ${flag} must be between 30s and 24h (or 0/none for no limit)`);
         process.exit(1);
     }
     return seconds;
@@ -1746,8 +1747,8 @@ Usage:
   alma webhook listen <host:port>|off   Open the webhook listener (only POST /hooks/<name> is served there)
   alma webhook remove <name>            Remove a webhook
   alma cron list [--json]               List cron jobs (--json: every job whole, full ids)
-  alma cron add <name> <type> <sched>   Add a cron job (type: at|every|cron; --model, --reasoning-effort/--effort, --mcp, --timeout)
-  alma cron update <id> [options]       Edit a cron job (--model, --reasoning-effort/--effort <lvl|auto>, --mcp a,b|none, --timeout 30m|0|default)
+  alma cron add <name> <type> <sched>   Add a cron job (type: at|every|cron; --model, --reasoning-effort/--effort, --mcp, --timeout, --max-runtime)
+  alma cron update <id> [options]       Edit a cron job (--model, --reasoning-effort/--effort <lvl|auto>, --mcp a,b|none, --timeout 30m|0|default, --max-runtime)
   alma cron remove <id>                 Remove a cron job (its run history is kept)
   alma cron run <id>                    Run a cron job now
   alma cron enable <id>                 Enable a cron job
@@ -10892,8 +10893,9 @@ Without --squad: the squad of the project this folder is in.`;
                     const modelSuffix = j.payload?.model ? `  model:${j.payload.model}` : '';
                     const effortSuffix = j.payload?.reasoningEffort ? `  effort:${j.payload.reasoningEffort}` : '';
                     const timeoutSuffix = typeof j.payload?.timeoutSeconds === 'number' ? `  timeout:${formatCronTimeout(j.payload.timeoutSeconds)}` : '';
+                    const maxRuntimeSuffix = typeof j.payload?.maxRuntimeSeconds === 'number' ? `  max-runtime:${formatCronTimeout(j.payload.maxRuntimeSeconds)}` : '';
                     console.log(
-                        `${status} ${j.id.slice(0, 8)}  ${j.name}  [${j.scheduleType}:${j.schedule}]${timezoneSuffix}${modelSuffix}${effortSuffix}${timeoutSuffix}  mode:${j.executionMode}  runs:${j.runCount}  last:${lastRun}`
+                        `${status} ${j.id.slice(0, 8)}  ${j.name}  [${j.scheduleType}:${j.schedule}]${timezoneSuffix}${modelSuffix}${effortSuffix}${timeoutSuffix}${maxRuntimeSuffix}  mode:${j.executionMode}  runs:${j.runCount}  last:${lastRun}`
                     );
                 }
             } else {
@@ -10903,13 +10905,13 @@ Without --squad: the squad of the project this folder is in.`;
         }
 
         if (subcmd === 'add') {
-            // alma cron add <name> <type> <schedule> [--mode main|isolated] [--prompt "..."] [--thread-id ID] [--deliver-to CHAT_ID] [--model MODEL] [--reasoning-effort LEVEL] [--timezone IANA_TZ] [--timeout 30m]
+            // alma cron add <name> <type> <schedule> [--mode main|isolated] [--prompt "..."] [--thread-id ID] [--deliver-to CHAT_ID] [--model MODEL] [--reasoning-effort LEVEL] [--timezone IANA_TZ] [--timeout 30m] [--max-runtime 2h]
             const name = args[2];
             const scheduleType = args[3]; // at, every, cron
             const schedule = args[4];
             if (!name || !scheduleType || !schedule) {
                 console.error(
-                    'Usage: alma cron add <name> <at|every|cron> <schedule> [--mode main|isolated] [--prompt "..."] [--thread-id ID] [--bot SLUG] [--deliver-to CHAT_ID] [--model MODEL] [--reasoning-effort LEVEL] [--mcp SERVERS] [--timezone IANA_TZ] [--timeout 30m]'
+                    'Usage: alma cron add <name> <at|every|cron> <schedule> [--mode main|isolated] [--prompt "..."] [--thread-id ID] [--bot SLUG] [--deliver-to CHAT_ID] [--model MODEL] [--reasoning-effort LEVEL] [--mcp SERVERS] [--timezone IANA_TZ] [--timeout 30m] [--max-runtime 2h]'
                 );
                 console.error('Options:');
                 console.error('  --mode main|isolated   main = run inside an existing Alma thread; isolated = fresh hidden thread per run (default)');
@@ -10924,9 +10926,11 @@ Without --squad: the squad of the project this folder is in.`;
                 console.error('  --model MODEL          model override for this job (providerId:modelId)');
                 console.error('  --reasoning-effort LEVEL   (alias: --effort) thinking depth: off|low|medium|high|xhigh|max|ultra|persistent (or auto)');
                 console.error('  --mcp SERVERS          MCP servers the runs may use, comma-separated names (as in Settings → MCP); none = no MCP');
-                console.error('  --timeout DURATION     time limit for one run (90, 45s, 30m, 2h; 30s–24h; 0/none = no limit).');
-                console.error('                         Default: cron.defaultTimeoutSeconds (600 s unless set). A run that hits it is');
-                console.error('                         stopped, recorded as failed, and a failure notice goes to --deliver-to.');
+                console.error('  --timeout DURATION     inactivity limit (90, 45s, 30m, 2h; 30s–24h; 0/none = no limit): a run with no');
+                console.error('                         activity for this long is stopped, recorded as failed, and a failure notice');
+                console.error('                         goes to --deliver-to. Default: cron.defaultTimeoutSeconds (600 s unless set).');
+                console.error('  --max-runtime DURATION hard cap on the whole run, however busy (same format).');
+                console.error('                         Default: cron.maxRuntimeSeconds (no cap unless set).');
                 console.error('Examples:');
                 console.error('  alma cron add "morning-check" cron "0 9 * * *" --prompt "Check my emails"');
                 console.error('  alma cron add "deep-digest" cron "0 9 * * *" --prompt "Analyze daily news" --reasoning-effort high');
@@ -10982,6 +10986,9 @@ Without --squad: the squad of the project this folder is in.`;
                 } else if (args[i] === '--timeout' && args[i + 1] !== undefined) {
                     const seconds = parseCronTimeout(args[++i]);
                     if (seconds !== null) body.payload.timeoutSeconds = seconds;
+                } else if (args[i] === '--max-runtime' && args[i + 1] !== undefined) {
+                    const seconds = parseCronTimeout(args[++i], '--max-runtime');
+                    if (seconds !== null) body.payload.maxRuntimeSeconds = seconds;
                 }
             }
             if (body.payload.deliveryPlatform && !CRON_DELIVERY_PLATFORMS.includes(body.payload.deliveryPlatform)) {
@@ -11023,7 +11030,7 @@ Without --squad: the squad of the project this folder is in.`;
             const id = args[2];
             if (!id) {
                 console.error(
-                    'Usage: alma cron update <id> [--name "..."] [--prompt "..."] [--schedule "..."] [--deliver-to CHAT_ID] [--via-agent on|off] [--mode main|isolated] [--model MODEL] [--reasoning-effort LEVEL|auto] [--mcp SERVERS|none] [--timezone IANA_TZ] [--timeout 30m|0|default]'
+                    'Usage: alma cron update <id> [--name "..."] [--prompt "..."] [--schedule "..."] [--deliver-to CHAT_ID] [--via-agent on|off] [--mode main|isolated] [--model MODEL] [--reasoning-effort LEVEL|auto] [--mcp SERVERS|none] [--timezone IANA_TZ] [--timeout 30m|0|default] [--max-runtime 2h|0|default]'
                 );
                 process.exit(1);
             }
@@ -11060,6 +11067,7 @@ Without --squad: the squad of the project this folder is in.`;
                 } else if (args[i] === '--timezone' && args[i + 1]) patch.payload.timezone = args[++i];
                 else if (args[i] === '--mcp' && args[i + 1] !== undefined) patch.payload.mcpServerIds = parseCronMcp(args[++i]);
                 else if (args[i] === '--timeout' && args[i + 1] !== undefined) patch.payload.timeoutSeconds = parseCronTimeout(args[++i]);
+                else if (args[i] === '--max-runtime' && args[i + 1] !== undefined) patch.payload.maxRuntimeSeconds = parseCronTimeout(args[++i], '--max-runtime');
             }
             if (patch.payload.deliveryPlatform && !CRON_DELIVERY_PLATFORMS.includes(patch.payload.deliveryPlatform)) {
                 console.error('❌ --delivery-platform must be telegram, discord, weixin, feishu, lark or dingtalk');
@@ -11088,7 +11096,13 @@ Without --squad: the squad of the project this folder is in.`;
                         ? ` timeout:${formatCronTimeout(updated.payload.timeoutSeconds)}`
                         : ' timeout:default'
                     : '';
-            console.log(`✅ Job updated: ${updated.id.slice(0, 8)} "${updated.name}"${timezoneSuffix}${effortSuffix}${timeoutSuffix}`);
+            const maxRuntimeSuffix =
+                patch.payload && 'maxRuntimeSeconds' in patch.payload
+                    ? typeof updated.payload?.maxRuntimeSeconds === 'number'
+                        ? ` max-runtime:${formatCronTimeout(updated.payload.maxRuntimeSeconds)}`
+                        : ' max-runtime:default'
+                    : '';
+            console.log(`✅ Job updated: ${updated.id.slice(0, 8)} "${updated.name}"${timezoneSuffix}${effortSuffix}${timeoutSuffix}${maxRuntimeSuffix}`);
             return;
         }
 

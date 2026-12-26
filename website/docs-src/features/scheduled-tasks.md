@@ -36,7 +36,7 @@ You can also just ask: "pause the news digest", "move my reminder to 10am", "wha
 
 ## Time limit
 
-A run stops after 10 minutes by default and is recorded as failed. For long jobs (deep research, builds), ask for a longer limit when you create the task, for example "give it up to an hour". A run that fails or times out sends a failure notice to wherever the task delivers.
+A run that shows no activity for 10 minutes is stopped and recorded as failed; one that keeps working can take longer. If a task has a long quiet step (a big build, say), ask for a longer inactivity limit. To cap a run's total time however busy it is, say so when you create the task, for example "stop it after an hour". A run that fails or times out sends a failure notice to wherever the task delivers.
 
 ## From the command line
 

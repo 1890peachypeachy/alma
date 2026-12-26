@@ -549,14 +549,21 @@ func (s *Service) handleWsMessage(t *task, msg *jsonx.Object) {
 	typ, _ := get(msg, "type").(string)
 	data := get(msg, "data")
 	switch typ {
-	case "message_delta", "message_added", "message_updated", "thread_generating":
+	case "message_delta", "message_added", "message_updated", "thread_generating",
+		"subagent_message_added", "subagent_message_delta", "subagent_message_completed":
+		// The run's activity: what its inactivity limit counts from. While a
+		// subagent works its parent streams nothing, so its events (which
+		// name the parent thread in context) count too.
 		if typ == "thread_generating" && get(data, "isGenerating") != true {
 			return
 		}
 		var tid any
-		if typ == "thread_generating" {
+		switch {
+		case typ == "thread_generating":
 			tid = get(data, "id")
-		} else {
+		case strings.HasPrefix(typ, "subagent_"):
+			tid = get(get(data, "context"), "threadId")
+		default:
 			tid = get(data, "threadId")
 		}
 		if !truthy(tid) {

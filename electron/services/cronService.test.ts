@@ -59,6 +59,7 @@ import {
     normalizeCronReasoningEffort,
     ORPHANED_RUN_IDLE_MS,
     prepareMainSession,
+    resolveMaxRuntimeSeconds,
     resolveTimeoutSeconds,
     validateReasoningEffort,
     validateTimeoutSeconds,
@@ -864,17 +865,39 @@ describe('run time limit selection', () => {
     });
 });
 
+describe('maximum run time selection', () => {
+    it('uses the job cap, then the global setting, then none; 0 lifts the global cap', () => {
+        const settings = { cron: { maxRuntimeSeconds: 7200 } };
+        expect(resolveMaxRuntimeSeconds({}, null)).toBe(0);
+        expect(resolveMaxRuntimeSeconds({}, settings)).toBe(7200);
+        expect(resolveMaxRuntimeSeconds({ maxRuntimeSeconds: 3600 }, settings)).toBe(3600);
+        expect(resolveMaxRuntimeSeconds({ maxRuntimeSeconds: 0 }, settings)).toBe(0);
+        expect(resolveMaxRuntimeSeconds({ maxRuntimeSeconds: null }, settings)).toBe(7200);
+        expect(resolveMaxRuntimeSeconds({ maxRuntimeSeconds: -5 }, settings)).toBe(7200);
+        expect(resolveMaxRuntimeSeconds({}, { cron: { maxRuntimeSeconds: '2h' } })).toBe(0);
+    });
+});
+
 describe('stuck run detection', () => {
     const start = 1_000_000;
     const generating = () => true;
     const idle = () => false;
-    it('times a run out at its limit even while it is streaming', () => {
-        const info = { startedAt: start, lastActivityAt: start + 599_000 };
-        expect(evaluateActiveGeneration(info, { now: start + 599_999, limitSeconds: 600, isThreadGenerating: generating })).toBeNull();
-        expect(evaluateActiveGeneration(info, { now: start + 600_000, limitSeconds: 600, isThreadGenerating: generating })).toEqual({
+    it('times a run out after its limit without activity, however long it has run', () => {
+        const active = start + 5 * 3600_000;
+        const info = { startedAt: start, lastActivityAt: active };
+        expect(evaluateActiveGeneration(info, { now: active + 599_999, limitSeconds: 600, isThreadGenerating: generating })).toBeNull();
+        expect(evaluateActiveGeneration(info, { now: active + 600_000, limitSeconds: 600, isThreadGenerating: generating })).toEqual({
             kind: 'timeout',
             limitSeconds: 600,
         });
+    });
+    it('ends a busy run at its maximum run time, with or without an inactivity limit', () => {
+        const info = { startedAt: start, lastActivityAt: start + 3600_000 };
+        for (const limitSeconds of [600, 0]) {
+            const at = (now: number) => evaluateActiveGeneration(info, { now, limitSeconds, maxRuntimeSeconds: 3600, isThreadGenerating: generating });
+            expect(at(start + 3599_999)).toBeNull();
+            expect(at(start + 3600_000)).toEqual({ kind: 'capped', limitSeconds: 3600 });
+        }
     });
     it('without a limit, never ends a run that is still generating, however quiet', () => {
         const info = { startedAt: start, lastActivityAt: start };
@@ -953,7 +976,7 @@ describe('cron run time limit and failure notices', () => {
         expect(run.id).toBe(info.runId);
         expect(run.completedAt).not.toBeNull();
         expect(run.result).toBeNull();
-        expect(run.error).toMatch(/^Timed out after 10m \(time limit 10m;.*generation stopped \[Failure Notice Sent\]$/);
+        expect(run.error).toMatch(/^Timed out after 10m without activity \(inactivity limit 10m; ran 10m\) — generation stopped \[Failure Notice Sent\]$/);
         expect(service.getJob(job.id)?.lastRunResult).toBe(run.error);
     });
 
@@ -985,7 +1008,46 @@ describe('cron run time limit and failure notices', () => {
         service.updateJob(job.id, { payload: { timeoutSeconds: null } });
         expect(service.getJob(job.id)?.payload).not.toHaveProperty('timeoutSeconds');
         await tick(0);
-        expect(service.getJobRuns(job.id)[0].error).toContain('Timed out after 10m');
+        expect(service.getJobRuns(job.id)[0].error).toContain('Timed out after 5h5m without activity (inactivity limit 10m');
+    });
+
+    it.each([
+        ['its own stream', 'message_delta', (threadId: string) => ({ threadId })],
+        ['a subagent', 'subagent_message_delta', (threadId: string) => ({ context: { threadId } })],
+    ])('a run kept active by %s outlives the limit, and is stopped once it stalls', async (_name, type, data) => {
+        const job = addIsolated();
+        await service.runJobNow(job.id);
+        const info = service['activeIsolatedGenerations'].get(job.id)!;
+        for (let i = 0; i < 6; i++) {
+            await tick(9 * 60_000);
+            expect(service['activeIsolatedGenerations'].has(job.id)).toBe(true);
+            service['handleWsMessage']({ type, data: data(info.threadId) });
+            service['handleWsMessage']({ type, data: data('another-thread') });
+        }
+        await tick(599_000);
+        expect(service['activeIsolatedGenerations'].has(job.id)).toBe(true);
+        await tick(1000);
+        expect(service['activeIsolatedGenerations'].has(job.id)).toBe(false);
+        expect(service.getJobRuns(job.id)[0].error).toContain('Timed out after 10m without activity (inactivity limit 10m; ran 1h4m)');
+    });
+
+    it('a maximum run time ends a busy run; null clears it and bad values are rejected', async () => {
+        expect(() => addIsolated({ maxRuntimeSeconds: 10 })).toThrow('maxRuntimeSeconds');
+        const job = addIsolated({ maxRuntimeSeconds: 1200 });
+        expect(() => service.updateJob(job.id, { payload: { maxRuntimeSeconds: 100_000 } })).toThrow('maxRuntimeSeconds');
+        await service.runJobNow(job.id);
+        const info = service['activeIsolatedGenerations'].get(job.id)!;
+        for (let i = 0; i < 2; i++) {
+            await tick(599_000);
+            service['handleWsMessage']({ type: 'message_delta', data: { threadId: info.threadId } });
+        }
+        expect(service['activeIsolatedGenerations'].has(job.id)).toBe(true);
+        await tick(2000);
+        expect(service['activeIsolatedGenerations'].has(job.id)).toBe(false);
+        expect(service.getJobRuns(job.id)[0].error).toContain('Timed out after 20m (maximum run time 20m; last activity 2s before)');
+        expect(discord.mock.calls[0][1]).toContain(`alma cron update ${job.id.slice(0, 8)} --max-runtime`);
+        service.updateJob(job.id, { payload: { maxRuntimeSeconds: null } });
+        expect(service.getJob(job.id)?.payload).not.toHaveProperty('maxRuntimeSeconds');
     });
 
     it('rejects an out-of-range limit before changing the job', () => {
