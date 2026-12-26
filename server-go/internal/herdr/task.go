@@ -758,6 +758,9 @@ type taskRequest struct {
 	// check and nothing remembered as opened (its deps have no isDir or
 	// opened).
 	asleep bool
+	// verify checks the new agent's command line before the task is sent
+	// (worker.go; nil: no check).
+	verify func(argv []string) error
 }
 
 type taskResult struct {
@@ -1343,6 +1346,10 @@ func (h *hubSession) sendTask(req taskRequest) (*taskResult, error) {
 		var err error
 		if name, err = h.startAgent(pane, agent, req.args); err != nil {
 			h.dropBlank(pane, err)
+			return nil, err
+		}
+		if err := h.verifyAgent(pane, agent, req.verify); err != nil {
+			h.closeUnverified(pane, err)
 			return nil, err
 		}
 	}

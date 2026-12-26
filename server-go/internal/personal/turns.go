@@ -261,10 +261,10 @@ func (a *Agent) ContextFor(ctx context.Context, threadID, source string) (string
 		for _, ap := range a.pendingLocked() {
 			pending = append(pending, PendingLine{ID: sv(ap, "id"), Action: sv(ap, "action"), RunTitle: a.runTitleLocked(sv(ap, "runId"))})
 		}
-		return MainThreadContextText(pending, a.host.HerdrAvailable(ctx)), true
+		return a.withDelegation(MainThreadContextText(pending, a.host.HerdrAvailable(ctx)), false), true
 	}
 	if a.isBackgroundTurnLocked(ctx, threadID, source) {
-		return BackgroundRulesText(s), true
+		return a.withDelegation(BackgroundRulesText(s), true), true
 	}
 	return "", false
 }
@@ -585,6 +585,9 @@ func (a *Agent) scheduleFlushLocked() {
 // whole, so the client cuts a long one where it draws it and its Open full
 // text has the rest (Discord: Taichi94).
 func (a *Agent) finishRunLocked(ctx context.Context, run *jsonx.Object, status string, summary, errText *string, report bool, full ...string) {
+	if status == "failed" && (errText == nil || *errText != "Stopped") && a.superviseLocallyLocked(ctx, run) {
+		return
+	}
 	run.Set("status", status)
 	run.Set("completedAt", a.iso())
 	setOrDelete(run, "summary", summary)
@@ -822,6 +825,11 @@ type DispatchInput struct {
 
 // Dispatch is dispatch(): a new work thread for a big job.
 func (a *Agent) Dispatch(ctx context.Context, in DispatchInput) (*jsonx.Object, error) {
+	if a.WorkerModel != nil { // looks the worker up, which may take a while, before the lock
+		if _, err := a.WorkerModel(ctx, in.SourceThreadID, in.BotID, in.Model, ""); err != nil {
+			return nil, perr(409, err.Error())
+		}
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	run, err := a.dispatchLocked(ctx, in)
@@ -880,6 +888,11 @@ func (a *Agent) dispatchLocked(ctx context.Context, in DispatchInput) (*jsonx.Ob
 	}
 	if model == "" {
 		return nil, perr(400, "No model configured")
+	}
+	if a.WorkerModel != nil && !in.FollowUp {
+		if model, err = a.WorkerModel(ctx, in.SourceThreadID, in.BotID, in.Model, model); err != nil {
+			return nil, perr(409, err.Error())
+		}
 	}
 	main := a.mainThreadIDLocked(ctx)
 	replyTo := in.ReplyTo
@@ -1020,6 +1033,9 @@ func (a *Agent) startTurnAsync(threadID, model, text, source string, meta, run *
 // DispatchWhileBusy is dispatchWhileBusy; nil when it is not the main
 // conversation or no run could start.
 func (a *Agent) DispatchWhileBusy(ctx context.Context, threadID, text, contextFile, userMessageID string) *jsonx.Object {
+	if a.WorkerModel != nil {
+		_, _ = a.WorkerModel(ctx, threadID, "", "", "") // before the lock, as Dispatch
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	main := a.mainThreadIDLocked(ctx)
@@ -1238,30 +1254,53 @@ type HerdrWatch struct {
 	// StartedAt is when the follow began (ms); ProjectID the project its threads go in.
 	StartedAt float64
 	ProjectID string
+	// BotID is the bot whose own conversation ThreadID is ("" for the main
+	// one): the stop is looked at as that bot, and reported there.
+	BotID string
+	// StopID names this stop: one already taken is not looked at again.
+	StopID string
 }
 
 // HerdrStopped is herdrStopped; brief is watch.ts stopBrief(stop), made by Node.
 func (a *Agent) HerdrStopped(ctx context.Context, brief string, w HerdrWatch, contextFile string) *jsonx.Object {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	main := a.mainThreadIDLocked(ctx)
-	if main == "" || w.ThreadID != main {
+	owner := a.mainThreadIDLocked(ctx)
+	if owner == "" || w.ThreadID == "" || (w.BotID == "" && w.ThreadID != owner) {
 		return nil
+	}
+	report, conversation := "", "The main conversation so far"
+	if w.BotID != "" && w.ThreadID != owner {
+		owner, report, conversation = w.ThreadID, w.ThreadID, "The conversation that handed it over, so far"
+	}
+	if w.StopID != "" {
+		for _, r := range a.st.runs {
+			if h, _ := jsonx.AsObject(r.Val("herdr")); h != nil && sv(h, "stopId") == w.StopID {
+				return nil // told twice, or again after a restart
+			}
+		}
 	}
 	lines := []string{brief}
 	if contextFile != "" {
-		lines = append(lines, "", ConversationFileNote(contextFile, "The main conversation so far"))
+		lines = append(lines, "", ConversationFileNote(contextFile, conversation))
 	}
-	herdr := obj("paneId", w.PaneID, "workspaceId?", w.WorkspaceID)
+	herdr := obj("paneId", w.PaneID, "workspaceId?", w.WorkspaceID, "stopId?", w.StopID)
 	// All of it is Alma's own brief: the thread shows it as a system note.
 	task := SystemReminder(lines...)
 	var run *jsonx.Object
 	var err error
 	// Every stop of one follow is looked at in one thread (Discord: lioders).
-	if prev := a.followUpRunLocked(ctx, w, main); prev != nil {
+	if prev := a.followUpRunLocked(ctx, w, owner); prev != nil {
+		if h, _ := jsonx.AsObject(prev.Val("herdr")); h != nil && w.StopID != "" {
+			h.Set("stopId", w.StopID)
+		}
 		run, err = a.followUpAgainLocked(ctx, prev, task)
 	} else {
-		run, err = a.dispatchLocked(ctx, DispatchInput{Title: Clip("herdr · "+w.Workspace, 60), Task: task, SourceThreadID: main, Busy: true, FollowUp: true, Herdr: herdr, ProjectID: w.ProjectID})
+		model := "" // a bot looks at it on the model its own conversation is set to
+		if report != "" && a.host != nil {
+			model = a.host.ThreadModel(ctx, owner)
+		}
+		run, err = a.dispatchLocked(ctx, DispatchInput{Model: model, Title: Clip("herdr · "+w.Workspace, 60), Task: task, SourceThreadID: owner, Busy: true, FollowUp: true, Herdr: herdr, ProjectID: w.ProjectID, BotID: w.BotID, ReportThreadID: report})
 	}
 	if err == nil {
 		return run.Clone()
@@ -1271,7 +1310,7 @@ func (a *Agent) HerdrStopped(ctx context.Context, brief string, w HerdrWatch, co
 	if a.speaksCJKLocked(ctx, w.Task) {
 		said = "「" + w.Workspace + "」里的 herdr 对话停下了，可能在等你回答，去看一眼？"
 	}
-	a.notifyLocked(ctx, said, herdrMeta(obj("type", "message", "status", "progress", "title", w.Workspace), herdr), obj("title", "Alma", "body", Clip(said, 140)), "", nil)
+	a.notifyToLocked(ctx, report, said, herdrMeta(obj("type", "message", "status", "progress", "title", w.Workspace), herdr), obj("title", "Alma", "body", Clip(said, 140)), "", nil)
 	return nil
 }
 
@@ -1286,6 +1325,9 @@ func (a *Agent) followUpRunLocked(ctx context.Context, w HerdrWatch, main string
 		h, _ := jsonx.AsObject(r.Val("herdr"))
 		if h == nil || sv(h, "paneId") != w.PaneID || sv(h, "workspaceId") != w.WorkspaceID {
 			continue
+		}
+		if sv(r, "botId") != w.BotID {
+			return nil // the pane was another conversation's before
 		}
 		thread := sv(r, "threadId")
 		if thread == "" || thread == main || !a.host.ThreadExists(ctx, thread) {
@@ -1326,6 +1368,7 @@ func (a *Agent) followUpAgainLocked(ctx context.Context, r *jsonx.Object, task s
 		r.Delete("reportMessageId")
 		r.Delete("reportStatus")
 		r.Delete("reportSkipReason")
+		r.Delete("localSupervision")
 		a.save()
 		a.updateProgressLocked(r, true)
 	}
@@ -2314,4 +2357,50 @@ func uiLanguageIsChinese(tag string) (zh, set bool) {
 		return false, false
 	}
 	return l == "zh" || strings.HasPrefix(l, "zh-") || strings.HasPrefix(l, "zh_"), true
+}
+
+// superviseLocallyLocked: a look at a worker's stop that failed (its
+// subscription is out, or signed out) is made once more on the local worker,
+// so finished work is not left unreported. False when there is nothing to
+// make again.
+func (a *Agent) superviseLocallyLocked(ctx context.Context, run *jsonx.Object) bool {
+	if a.SupervisorFallback == nil || a.host == nil || !jsonx.Truthy(run.Val("herdr")) || jsonx.Truthy(run.Val("stopped")) || jsonx.Truthy(run.Val("localSupervision")) {
+		return false
+	}
+	thread := sv(run, "threadId")
+	if thread == "" {
+		return false
+	}
+	fctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	model := a.SupervisorFallback(fctx, thread, sv(run, "botId"))
+	if model == "" || model == a.host.ThreadModel(ctx, thread) {
+		return false
+	}
+	run.Set("localSupervision", true)
+	run.Set("status", "running")
+	run.Delete("completedAt")
+	a.save()
+	log.Printf("[Personal] run %s: supervision failed; once more on %s", sv(run, "id"), model)
+	source := sv(run, "source")
+	if source == "" {
+		source = "dispatch"
+	}
+	meta := obj("personalRunId", run.Val("id"))
+	if b := sv(run, "botId"); b != "" {
+		meta.Set("botId", b)
+	}
+	text := SystemReminder("The model that was looking at this could not finish, so you carry on, on the local model. Do what the message above asks. Check first what was already done: do not send the chat the same step twice.", WrittenByAlma)
+	a.startTurnAsync(thread, model, text, source, meta, run, true, "")
+	a.changedLocked()
+	return true
+}
+
+func (a *Agent) withDelegation(text string, background bool) string {
+	if a.Delegation != nil {
+		if d := a.Delegation(background); d != "" {
+			return text + "\n\n" + d
+		}
+	}
+	return text
 }

@@ -78,6 +78,8 @@ type Result struct {
 	Model        string // "" for undefined
 	FromCaller   bool
 	Agent        *Agent
+	// Enforced: Model is the policy's, for a resumed task too.
+	Enforced bool
 }
 
 // Resolver reads what Node's resolution reads.
@@ -89,6 +91,16 @@ type Resolver struct {
 	Boundary func(ctx context.Context, threadID string) (name string, agents []string, err error)
 	// DB holds the providers table.
 	DB func() *sql.DB
+	// Worker is the orchestrator-worker policy for the calling thread (nil:
+	// none): covered false leaves the call as it was; errText refuses it.
+	Worker func(ctx context.Context, in Input) (w Worker, covered bool, errText string)
+}
+
+// Worker is where the policy runs a conversation's subagents.
+type Worker struct {
+	Model string // the one model they run on
+	// ReadOnly keeps them to the types that only read.
+	ReadOnly bool
 }
 
 func (r *Resolver) localWorkspacePath(ctx context.Context, threadID string) string {
@@ -122,7 +134,42 @@ func (r *Resolver) localWorkspacePath(ctx context.Context, threadID string) stri
 
 // Resolve answers the Task call: a Result, or the message Node throws
 // (errText != ""), or ErrNode.
+//
+// Under the orchestrator-worker policy the model is the local worker's
+// whatever the call or the agent's profile pins, and nothing is left to
+// Node, whose own resolution would run on the conversation's model.
 func (r *Resolver) Resolve(ctx context.Context, in Input) (res *Result, errText string, err error) {
+	if r.Worker == nil {
+		return r.resolve(ctx, in)
+	}
+	w, covered, errText := r.Worker(ctx, in)
+	if errText != "" {
+		return nil, errText, nil
+	}
+	if !covered {
+		return r.resolve(ctx, in)
+	}
+	in.Model = ""
+	res, errText, err = r.resolve(ctx, in)
+	if err != nil {
+		return nil, msgUnresolved, nil
+	}
+	if errText != "" {
+		return nil, errText, nil
+	}
+	res.Model, res.FromCaller, res.Enforced = w.Model, true, true // FromCaller: a profile's effort is for the model it pins
+	if w.ReadOnly && res.SubagentType != "Plan" {
+		res.SubagentType = "Explore"
+	}
+	if res.SubagentType == "" {
+		res.SubagentType = "general-purpose"
+	}
+	return res, "", nil
+}
+
+const msgUnresolved = "This agent's settings could not be read, so the task was not started. No other model was used in its place."
+
+func (r *Resolver) resolve(ctx context.Context, in Input) (res *Result, errText string, err error) {
 	if r.Agents == nil {
 		return nil, "", ErrNode
 	}

@@ -9,6 +9,8 @@ import (
 	"context"
 	"log"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/yetone/alma/server-go/internal/cronops"
@@ -53,7 +55,23 @@ func (s *Server) personalAgentNow() *personal.Agent {
 
 // herdrFollowerOf is followerOf: the main conversation follows its own
 // herdr tasks and those of the work it dispatched.
+//
+// Under the orchestrator-worker policy a bot's own conversation follows its
+// chats too (ownDM), and is the only one told of them.
 func (s *Server) herdrFollowerOf(thread string) (string, bool) {
+	if f, ok := s.herdrMainFollowerOf(thread); ok {
+		return f, true
+	}
+	if thread == "" || s.personalAgentNow() == nil {
+		return "", false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	dm, _, ok := s.ownDM(ctx, thread)
+	return dm, ok
+}
+
+func (s *Server) herdrMainFollowerOf(thread string) (string, bool) {
 	a := s.personalAgentNow()
 	if a == nil {
 		return "", false
@@ -107,11 +125,23 @@ func (s *Server) herdrTaskStopped(stop herdr.TaskStop) {
 		return v
 	}
 	thread := str("threadId")
+	bot := ""
+	if thread != a.MainThreadID(ctx) {
+		if bot = s.dmBot(ctx, thread); bot == "" {
+			log.Printf("[Herdr] stop of %s: its conversation is no bot's any more; dropped", str("paneId"))
+			return
+		}
+	}
+	num := func(k string) string {
+		n, _ := w.Val(k).(float64)
+		return strconv.FormatFloat(n, 'f', -1, 64)
+	}
+	stopID := strings.Join([]string{str("paneId"), num("startedAt"), num("stops"), stop.Status}, "|")
 	file := s.herdrContextFile(ctx, thread)
 	started, _ := w.Val("startedAt").(float64)
 	a.HerdrStopped(ctx, herdr.StopBrief(stop), personal.HerdrWatch{
 		ThreadID: thread, PaneID: str("paneId"), WorkspaceID: str("workspaceId"), Workspace: str("workspace"), Task: str("task"),
-		StartedAt: started, ProjectID: str("projectId"),
+		StartedAt: started, ProjectID: str("projectId"), BotID: bot, StopID: stopID,
 	}, file)
 }
 

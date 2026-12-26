@@ -309,6 +309,9 @@ func (h *hubSession) watch(w taskWatch) error {
 	if w.opts.projectID != "" {
 		o.Set("projectId", w.opts.projectID)
 	}
+	if w.opts.timeoutMs > 0 {
+		o.Set("timeoutMs", w.opts.timeoutMs)
+	}
 	a := jsonx.NewObject()
 	a.Set("watch", o)
 	_, err := h.op("watch", a, true)
@@ -677,6 +680,13 @@ func (s *Service) startTask(h *hubSession, b *jsonx.Object, followTask *string) 
 			args = append(slices.Clone(args), extra...)
 		}
 	}
+	plan, err := s.workerPlan(h, thread, agent, pane, trimmedStr(b.Val("agent")), args)
+	if err != nil {
+		return nil, nil, err
+	}
+	if plan != nil && pane == "" {
+		agent, args = plan.Agent, plan.Args
+	}
 	callerWorkspace := trimmedStr(b.Val("caller_workspace"))
 	if callerWorkspace == "" {
 		callerWorkspace = trimmedStr(b.Val("callerWorkspace"))
@@ -698,6 +708,7 @@ func (s *Service) startTask(h *hubSession, b *jsonx.Object, followTask *string) 
 		callerWorkspace: callerWorkspace,
 		callerPane:      callerPane,
 		parentPane:      normalizePaneRef(trimmedStr(b.Val("parent_pane"))),
+		verify:          plan.verifier(),
 	})
 	if err != nil {
 		return nil, nil, err
@@ -717,7 +728,7 @@ func (s *Service) startTask(h *hubSession, b *jsonx.Object, followTask *string) 
 		if followTask != nil {
 			task = *followTask
 		}
-		err := h.watch(taskWatch{pane: result.pane, thread: follower, task: task, workspace: result.ws, workspaceID: result.wsID, agent: result.agent})
+		err := h.watch(taskWatch{pane: result.pane, thread: follower, task: task, workspace: result.ws, workspaceID: result.wsID, agent: result.agent, opts: watchOptions{timeoutMs: plan.timeoutMs()}})
 		if err != nil {
 			log.Printf("[herdr] task %s: follow: %v", result.pane, err)
 		}
@@ -726,6 +737,9 @@ func (s *Service) startTask(h *hubSession, b *jsonx.Object, followTask *string) 
 	out = jsonx.NewObject()
 	out.Set("result", result.json())
 	out.Set("line", taskLine(result))
+	if plan != nil && plan.Note != "" {
+		out.Set("worker", plan.Note)
+	}
 	out.Set("followed", follower != "")
 	if jsTrim(text) != "" && stops {
 		if nf := followRefusal(thread, follower); nf != nil {

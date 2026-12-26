@@ -70,6 +70,16 @@ type Agent struct {
 	// background run transitions to a terminal status (used by bots.Orchestrator
 	// to cascade Goal Blackboard task DAGs).
 	OnRunFinished func(ctx context.Context, run *jsonx.Object)
+	// WorkerModel is the orchestrator-worker policy for a dispatched job:
+	// the model it runs on, given the one the caller asked for ("" for none)
+	// and the one it would get. An error is told to the caller instead.
+	WorkerModel func(ctx context.Context, sourceThread, botID, asked, model string) (string, error)
+	// SupervisorFallback is the local model a failed look at a worker's stop
+	// is made again on, "" for none.
+	SupervisorFallback func(ctx context.Context, threadID, botID string) string
+	// Delegation is the shared instructions for a turn of the main
+	// conversation (background false) or of work it dispatched.
+	Delegation func(background bool) string
 }
 
 // New loads <dir>/state.json.
@@ -211,9 +221,9 @@ func (a *Agent) snapshotLocked() *jsonx.Object {
 		pending = append(pending, PendingLine{ID: sv(ap, "id"), Action: sv(ap, "action"), RunTitle: a.runTitleLocked(sv(ap, "runId"))})
 	}
 	c := jsonx.NewObject()
-	c.Set("main", MainThreadContextText(pending, true))
-	c.Set("mainNoHerdr", MainThreadContextText(pending, false))
-	c.Set("background", BackgroundRulesText(s))
+	c.Set("main", a.withDelegation(MainThreadContextText(pending, true), false))
+	c.Set("mainNoHerdr", a.withDelegation(MainThreadContextText(pending, false), false))
+	c.Set("background", a.withDelegation(BackgroundRulesText(s), true))
 	o.Set("context", c)
 	a.snapSeq++
 	o.Set("seq", a.snapSeq)

@@ -32,6 +32,11 @@ type Service struct {
 	// Node's start would make (nil: none). The server lets only the
 	// overview, approvals and runs reads through to it (lazyIdleRoute).
 	Idle func() *Agent
+	// Setup is called with any Agent created by start/AttachIdle (nil: not).
+	Setup func(a *Agent)
+	// Owner is the bot whose own conversation a dispatch comes from, and
+	// where its result goes ("" for the main conversation's).
+	Owner func(ctx context.Context, sourceThread string) (botID, reportThread string)
 	// OnRunFinished is attached to any Agent created by start/AttachIdle.
 	OnRunFinished func(ctx context.Context, run *jsonx.Object)
 
@@ -393,7 +398,16 @@ func (s *Service) dispatch(w http.ResponseWriter, r *http.Request, b []byte, ove
 	if effort == "" {
 		effort = strField(in, "effort")
 	}
+	botID, report, note := "", "", ""
+	if s.Owner != nil && src != "" {
+		if botID, report = s.Owner(r.Context(), src); botID != "" {
+			note = "Dispatched from your own conversation with the user."
+		}
+	}
 	run, err := a.Dispatch(r.Context(), DispatchInput{
+		BotID:           botID,
+		ReportThreadID:  report,
+		Note:            note,
 		Title:           strField(in, "title"),
 		Task:            task,
 		Model:           strField(in, "model"),

@@ -703,6 +703,9 @@ func (s *Service) start(ctx context.Context, dir string) *Agent {
 	if a == nil {
 		a = New(dir, s.Node)
 		a.OnRunFinished = s.OnRunFinished
+		if s.Setup != nil {
+			s.Setup(a)
+		}
 		s.Agent = a
 	} else if a.OnRunFinished == nil && s.OnRunFinished != nil {
 		a.OnRunFinished = s.OnRunFinished
@@ -723,6 +726,9 @@ func (s *Service) AttachIdle(ctx context.Context, dir string) *Agent {
 	}
 	a := New(dir, s.Node)
 	a.OnRunFinished = s.OnRunFinished
+	if s.Setup != nil {
+		s.Setup(a)
+	}
 	s.Agent = a
 	s.goBoot.Store(true)
 	s.mu.Unlock()

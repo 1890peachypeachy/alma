@@ -97,8 +97,10 @@ func (s *Server) initBots(ths *threadshttp.Service, gen *toolgen.Service) {
 			s.Bots.OnBackgroundRunFinished(ctx, roomThreadID, goalTaskID, runID, runThreadID, status, summary, errText)
 		}
 		s.Personal.OnRunFinished = onFinished
+		s.Personal.Setup, s.Personal.Owner = s.setupPersonalDelegation, s.dispatchOwner
 		if cur := s.Personal.Current(); cur != nil {
 			cur.OnRunFinished = onFinished
+			s.setupPersonalDelegation(cur)
 		}
 	}
 
@@ -667,7 +669,7 @@ func (s *Server) botPromptOverrides(ctx context.Context, threadID string, e turn
 	if bot != nil && !bot.IsDefault {
 		out.SoulPath = bot.SoulPath
 		out.MemoryDir = s.Bots.Registry.MemoryDir(bot)
-		out.IdentityPrompt = botIdentityPrompt(bot, out.MemoryDir)
+		out.IdentityPrompt = botIdentityPrompt(bot, out.MemoryDir) + s.botDelegation(ctx, threadID, bot)
 	}
 	src := e.Source()
 	if roomID != "" || src == "bot-room" || src == "team-bot" {
@@ -694,7 +696,7 @@ func (s *Server) threadBotPrompt(ctx context.Context, threadID string) (string, 
 		return "", "", ""
 	}
 	mem := s.Bots.Registry.MemoryDir(bot)
-	return bot.SoulPath, mem, botIdentityPrompt(bot, mem)
+	return bot.SoulPath, mem, botIdentityPrompt(bot, mem) + s.botDelegation(ctx, threadID, bot)
 }
 
 // botIdentityPrompt tells a bot who it is and where its own memory and

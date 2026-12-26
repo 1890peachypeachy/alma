@@ -35,6 +35,9 @@ type PaneCwd func(ctx context.Context, pane string) (cwd string, found bool, err
 // String(): a bracketed key (qs makes it an object) is left to Node.
 // normalizePaneRef strips a leading "herdr:" ref prefix (as `alma legion status`
 // and `alma lead` print, e.g. "herdr:hc:t1") so callers can pass either form.
+// NormalizePane is a pane id without the "herdr:" some callers put first.
+func NormalizePane(p string) string { return normalizePaneRef(strings.TrimSpace(p)) }
+
 func normalizePaneRef(p string) string {
 	return strings.TrimPrefix(p, "herdr:")
 }

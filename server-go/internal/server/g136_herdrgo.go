@@ -129,6 +129,7 @@ func (s *Server) herdrGoRuntime(o herdr.RuntimeOptions) *herdr.Runtime {
 	svc.GroupsChanged = rt.RuntimeGroups()
 	svc.LaterChanged = rt.RuntimeLater()
 	svc.Hub = rt.RuntimeHub(hub)
+	svc.Worker = s.herdrWorker
 	svc.Idle = nil // the runtime answers, offline or not
 	// G138: the sleep settings changed, so the sweep runs now.
 	svc.SweepSleep = func() { rt.Sweeper.Sweep() }

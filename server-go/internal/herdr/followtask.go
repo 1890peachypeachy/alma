@@ -375,11 +375,14 @@ func (f *TaskFollow) CheckIdle() {
 	if onStop == nil || f.o.Online == nil || !f.o.Online() || f.o.Snapshot == nil || !jsonx.Truthy(f.o.Snapshot()) {
 		return
 	}
+	f.checkLost()
 	for _, w := range f.o.Watches.Idle(StallMS) {
 		pane, _ := w.Val("paneId").(string)
 		status, ok := f.paneStatus(pane)
 		if !ok {
-			f.o.Watches.Unwatch(pane) // the chat closed
+			if limit, _ := w.Val("timeoutMs").(float64); limit <= 0 { // else checkLost tells
+				f.o.Watches.Unwatch(pane) // the chat closed
+			}
 			continue
 		}
 		if status == "working" {

@@ -491,6 +491,13 @@ func (ws *TaskWatches) Watch(w *jsonx.Object) {
 		n.Set("activeAt", now)
 		ws.set(pane, n)
 	}
+	if _, ok := w.Get("timeoutMs"); ok {
+		if n := ws.byKey[pane]; n != nil {
+			n.Set("timeoutMs", w.Val("timeoutMs"))
+			n.Set("sentAt", now)
+			n.Set("late", false)
+		}
+	}
 	ws.save()
 }
 
@@ -993,6 +1000,9 @@ type TaskStop struct {
 	// TransportError: it stopped on a network error that was retried this
 	// many times, and still failed.
 	TransportError *TransportFailure
+	// LateMinutes: it is still working, this long after it was given the
+	// task (worker.go).
+	LateMinutes *float64
 }
 
 // TransportFailure is a stop's transportError.
@@ -1020,6 +1030,12 @@ func StopBrief(stop TaskStop) string {
 	head := "[A herdr chat you handed a coding task to has stopped. Decide what it needs; nobody but you has looked at it yet.]"
 	if idle {
 		head = "[A herdr chat you are following for the user has sat still for " + jsonx.ToString(*stop.IdleMinutes) + " minutes since it last stopped. Check on it: nobody else is moving it on.]"
+	}
+	switch {
+	case stop.LateMinutes != nil:
+		head = "[A herdr chat you handed a task to is still working after " + jsonx.FormatNumber(*stop.LateMinutes) + " minutes. Look at what it is doing (`alma herdr read --pane " + pane + "`): leave it if it is getting somewhere (reply \"(no output)\"), else tell the user it is stuck.]"
+	case stop.Status == "closed":
+		head = "[A herdr chat you handed a task to is gone: its pane closed before it said it was done. Check what it left in its folder. Do not assume it finished; tell the user what is there and what is not, or give the rest to a new chat.]"
 	}
 	waiting := ""
 	if waits {

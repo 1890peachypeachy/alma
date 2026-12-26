@@ -91,6 +91,9 @@ type Service struct {
 	// Transcript is a pane's session file (B83); nil leaves chat and
 	// subagent to Node.
 	Transcript TranscriptFor
+	// Worker is the orchestrator-worker policy for a chat a conversation
+	// opens or continues (nil: none); worker.go.
+	Worker WorkerPolicy
 	// Hub is one op on Node's herdr service (B88, b88.go); nil leaves info,
 	// workspaces, live-activity, task, follow, answer and restart-agent to
 	// Node.

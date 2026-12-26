@@ -3106,6 +3106,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, "/api/herdr/") {
+		var done bool
+		if w, r, done = s.herdrCallerGuard(w, r); done {
+			return
+		}
+		if f, ok := w.(*ownChats); ok {
+			defer f.finish()
+		}
+	}
 	// A Node bridge call made for a chat names it as x-session-id: the model
 	// calls Go makes for it (skill / tool analysis, memory retrieval) name the
 	// same chat, as Node's runInLlmSession does (llm-session.ts).
@@ -3727,6 +3736,7 @@ func (s *Server) taskResolver() *taskresolve.Resolver {
 	if s.Workspaces != nil {
 		tr.Boundary = s.Workspaces.AgentBoundary
 	}
+	tr.Worker = s.subagentWorker // delegation.go
 	return tr
 }
 
@@ -3739,7 +3749,7 @@ func (s *Server) resolveTurnTask(ctx context.Context, in turns.TaskResolveInput)
 	if errText != "" {
 		return nil, errText, nil
 	}
-	out := &turns.TaskResolveResult{SubagentType: r.SubagentType, Model: r.Model, FromCaller: r.FromCaller}
+	out := &turns.TaskResolveResult{SubagentType: r.SubagentType, Model: r.Model, FromCaller: r.FromCaller, Enforced: r.Enforced}
 	if a := r.Agent; a != nil {
 		out.Agent = &turns.TaskResolveAgent{ID: a.ID, Name: a.Name, ExecutionMode: a.ExecutionMode, ReasoningEffort: a.ReasoningEffort}
 	}

@@ -64,6 +64,9 @@ type TaskResolveResult struct {
 	Model        string
 	FromCaller   bool
 	Agent        *TaskResolveAgent
+	// Enforced: Model is the orchestrator-worker policy's: a resumed task
+	// moves to it, and no part of the call falls back to Node.
+	Enforced bool
 }
 
 // ErrTaskResolveNode from Runner.TaskResolve hands the call to Node.
@@ -311,6 +314,11 @@ func (t *turn) nativeTask(ctx context.Context, tb TaskBridge, m *tasks.Mirror, i
 	var rec *jsjson.Object
 	if resumed != nil {
 		rec = resumed
+		if res.Enforced {
+			// The record keeps the model of its first run, a hosted one maybe.
+			rec.Set("model", res.Model)
+			rec.Set("subagentType", res.SubagentType)
+		}
 		rec.Set("prompt", resumedTaskPrompt(rec.GetString("prompt"), rec, runPrompt))
 		rec.Set("status", "resumed")
 		// The last run's result is that run's: kept, TaskOutput would tell
@@ -433,6 +441,9 @@ func (t *turn) nativeTask(ctx context.Context, tb TaskBridge, m *tasks.Mirror, i
 	keys := rec.Keys()
 	if resumed != nil {
 		keys = []string{"prompt", "status", "result", "runInBackground"}
+		if res.Enforced {
+			keys = append(keys, "model", "subagentType")
+		}
 		if maxSteps > 0 {
 			keys = append(keys, "maxSteps")
 		}

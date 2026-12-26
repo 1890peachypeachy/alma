@@ -24,6 +24,8 @@ type watchOptions struct {
 	nudgeMs, maxNudges float64
 	hasNudge, hasMax   bool
 	projectID          string
+	// timeoutMs: a chat still working this long is reported (0: never).
+	timeoutMs float64
 }
 
 // followOptions is followOptions(b, projectOf): the options, or the error

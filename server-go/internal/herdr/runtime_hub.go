@@ -136,7 +136,7 @@ func (r *Runtime) hubOp(o RuntimeHubOptions, op string, b *jsonx.Object) (*jsonx
 			watch.Set(k, s)
 		}
 		// G141: followOptions', when the follow gave them.
-		for _, k := range []string{"nudgeMs", "maxNudges", "projectId"} {
+		for _, k := range []string{"nudgeMs", "maxNudges", "projectId", "timeoutMs"} {
 			v, has := w.Get(k)
 			if !has {
 				continue
