@@ -42,8 +42,9 @@ type Profile struct {
 
 // Config is the on-disk schema of ~/.config/alma/device-profiles.json.
 type Config struct {
-	DefaultProfile string              `json:"defaultProfile,omitempty"`
-	Profiles       map[string]*Profile `json:"profiles,omitempty"`
+	DefaultProfile string                   `json:"defaultProfile,omitempty"`
+	Profiles       map[string]*Profile      `json:"profiles,omitempty"`
+	Failover       map[string]*FailoverRule `json:"failover,omitempty"`
 }
 
 type cacheState struct {

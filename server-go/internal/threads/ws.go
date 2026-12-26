@@ -435,6 +435,7 @@ func (s *Service) onMessage(c *wshub.Client, msg []byte) {
 			msg = deviceprofiles.InjectFrameSender(msg, prof, c.Request.Header.Get(deviceprofiles.DeviceHeader))
 		}
 	}
+	msg = deviceprofiles.ApplyFrameFailover(msg)
 	s.stopSubagentsOf(msg)
 	if s.OnRoomSend != nil && s.OnRoomSend(msg) {
 		return
