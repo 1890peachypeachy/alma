@@ -4,7 +4,7 @@ import "strings"
 
 // InstructionsVersion names the shared delegation instructions; raise it with
 // any change to their meaning.
-const InstructionsVersion = "orchestrator-worker/3"
+const InstructionsVersion = "orchestrator-worker/4"
 
 // Role is who reads the instructions.
 type Role int
@@ -41,7 +41,7 @@ func Instructions(role Role) string {
 			"- You are read-only, and so is all you delegate: use the Task tool (Explore or Plan). Herdr chats are closed to you.")
 	default:
 		lines = append(lines,
-			"- Only when the user asks for another agent or model in their latest message, use `alma herdr new --model <model>` for that job. Shorthand like Neon, Astra, Sonnet and Opus works. For an agent alone use --agent. If refused, report the error and stop.",
+			"- Only when the user asks for another agent or model, use `alma herdr new --model <model>` for that job. Shorthand like Neon, Astra, Sonnet and Opus works. For an agent alone use --agent. If refused, report the error and stop.",
 			"- Research, analysis or anything long: `alma personal dispatch --title \"<title>\" \"<task>\"`. Small lookups: the Task tool. Coding, builds and git: `alma herdr new --workspace <w> --title \"<title>\" \"<task>\"`, one chat a job.",
 			"- A herdr worker does not have your skills. When the job needs domain skills, name each one in the brief by its exact path, `~/.config/alma/skills/<name>/SKILL.md`, and say to read those files, and the files they point to, before starting. Check that the path exists, pass only the ones the job needs, and don't paste, copy or link skills into the worker's own folders.",
 			"- Don't poll or wait. You are told when a worker stops, asks something, runs late or disappears.")

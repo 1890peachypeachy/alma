@@ -2,7 +2,7 @@ package server
 
 // The orchestrator-worker policy (internal/localworker) where Alma's parts
 // meet: whose conversation a call comes from, the local worker its delegated
-// work runs on, the override the user asked for in words, and which herdr
+// work runs on, another agent or model for one job, and which herdr
 // chats a bot may touch. Everything here is a no-op without
 // ~/.config/alma/orchestration.json.
 
@@ -114,7 +114,7 @@ func overrideByHerdr(c *localworker.Config, b localworker.Bot, model string) str
 	if c.IsIsolated(b) || c.IsReadOnly(b) {
 		return b.Slug + " is local-only and cannot request " + model + ". Nothing was started."
 	}
-	return "Cannot run " + model + " through Task or personal dispatch. Only a new Herdr chat can verify an override authorized by the user's latest message. Use `alma herdr new --agent <agent> --model <model>` for that job. Nothing was started."
+	return "Cannot run " + model + " through Task or personal dispatch. Only a new Herdr chat opened from an interactive conversation can run another model. Use `alma herdr new --agent <agent> --model <model>` for that job. Nothing was started."
 }
 
 // dispatchModel is personal.Agent.WorkerModel.
@@ -237,22 +237,22 @@ func (s *Server) isCronThread(ctx context.Context, thread string) bool {
 	return db == nil || db.QueryRowContext(ctx, `SELECT COALESCE(json_extract(NULLIF(metadata,''),'$.isCron'),0) FROM chat_threads WHERE id=?`, thread).Scan(&cron) != nil || cron
 }
 
-// originWords is the user's latest message in thread, as they sent it from an
-// app: never one Alma wrote for them (a routine, a dispatch, a recovery, a
-// room), nor in a thread of dispatched work. Only these words can name
-// another model; what a model says the user wants can not.
-func (s *Server) originWords(ctx context.Context, thread string) string {
+// usersTurn is whether thread's latest turn is the user's own, sent from an
+// app: not a scheduled or automated one (a routine, a dispatch, a recovery),
+// nor in a thread of dispatched work. Only such a turn can open a worker on
+// another agent or model; what the message says is not read.
+func (s *Server) usersTurn(ctx context.Context, thread string) bool {
 	db := s.DB()
 	if db == nil || thread == "" {
-		return ""
+		return false
 	}
 	var run any
 	if db.QueryRowContext(ctx, `SELECT CASE WHEN json_valid("metadata") THEN COALESCE(json_extract("metadata", '$.personalRun'), json_extract("metadata", '$.botRoutine'), NULLIF(json_extract("metadata", '$.isCron'),0)) ELSE NULLIF("metadata",'') END FROM "chat_threads" WHERE "id" = ?`, thread).Scan(&run) != nil || run != nil {
-		return ""
+		return false
 	}
-	var msg, meta string
-	if db.QueryRowContext(ctx, `SELECT "message", COALESCE("metadata", '') FROM "chat_messages" WHERE "thread_id" = ? AND json_valid("message") AND json_extract("message", '$.role') = 'user' ORDER BY "timestamp" DESC, "id" DESC LIMIT 1`, thread).Scan(&msg, &meta) != nil {
-		return ""
+	var meta string
+	if db.QueryRowContext(ctx, `SELECT COALESCE("metadata", '') FROM "chat_messages" WHERE "thread_id" = ? AND json_valid("message") AND json_extract("message", '$.role') = 'user' ORDER BY "timestamp" DESC, "id" DESC LIMIT 1`, thread).Scan(&meta) != nil {
+		return false
 	}
 	var md struct {
 		OptimisticID  string `json:"optimisticId"`
@@ -262,26 +262,9 @@ func (s *Server) originWords(ctx context.Context, thread string) string {
 		PersonalRunID any    `json:"personalRunId"`
 		Recovery      any    `json:"isRecoveryInjected"`
 	}
-	if json.Unmarshal([]byte(meta), &md) != nil || md.OptimisticID == "" || (md.Source != "" && md.Source != "app") ||
-		jsonx.Truthy(md.Automated) || md.CronRunID != nil || md.PersonalRunID != nil || jsonx.Truthy(md.Recovery) {
-		return ""
-	}
-	var m struct {
-		Parts []struct{ Type, Text string } `json:"parts"`
-	}
-	if json.Unmarshal([]byte(msg), &m) != nil {
-		return ""
-	}
-	var out []string
-	for _, p := range m.Parts {
-		if p.Type == "text" {
-			out = append(out, reminderRe.ReplaceAllString(p.Text, " "))
-		}
-	}
-	return strings.Join(out, "\n")
+	return json.Unmarshal([]byte(meta), &md) == nil && md.OptimisticID != "" && (md.Source == "" || md.Source == "app") &&
+		!jsonx.Truthy(md.Automated) && md.CronRunID == nil && md.PersonalRunID == nil && !jsonx.Truthy(md.Recovery)
 }
-
-var reminderRe = regexp.MustCompile(`(?s)<system-reminder>.*?</system-reminder>`)
 
 // herdrWorker is herdr.Service.Worker: what a conversation's herdr chat runs.
 func (s *Server) herdrWorker(ctx context.Context, req herdr.WorkerRequest) (*herdr.WorkerPlan, error) {
@@ -318,7 +301,7 @@ func (s *Server) herdrWorker(ctx context.Context, req herdr.WorkerRequest) (*her
 	explicit := req.Asked != "" || req.Model != ""
 	local := req.Model != "" && (req.Asked == "" || req.Asked == "codex") && isLocal(ctx, c, req.Model)
 	if explicit && !local {
-		return s.overridePlan(ctx, req, s.originWords(ctx, req.Thread), timeout)
+		return s.overridePlan(ctx, req, timeout)
 	}
 	w, err := workerFinder.Find(ctx, c)
 	if err != nil {
@@ -339,34 +322,20 @@ func (s *Server) herdrWorker(ctx context.Context, req herdr.WorkerRequest) (*her
 	}, nil
 }
 
-// overridePlan never returns a local plan. Both user authorization and the
-// account's picker are required, even when the CLI supplied a full ID.
-func (s *Server) overridePlan(ctx context.Context, req herdr.WorkerRequest, text string, timeout float64) (*herdr.WorkerPlan, error) {
+// overridePlan never returns a local plan. It takes an interactive turn, and
+// the model has to be in the account's picker, even when the CLI supplied a
+// full ID.
+func (s *Server) overridePlan(ctx context.Context, req herdr.WorkerRequest, timeout float64) (*herdr.WorkerPlan, error) {
 	const none = " Nothing was started, and no other model was used in its place."
 	agent, model := strings.ToLower(req.Asked), req.Model
-	if text == "" {
-		return nil, errors.New("cannot authorize " + agent + " " + model + ": no eligible latest user message. Scheduled and automated runs are local-only." + none)
+	if !s.usersTurn(ctx, req.Thread) {
+		return nil, errors.New("cannot run " + strings.TrimSpace(agent+" "+model) + " here: only the user's own turn in a conversation can. Scheduled and automated runs are local-only." + none)
 	}
 	if agent == "" {
 		agent = localworker.ModelAgent(model)
 	}
 	if agent == "" {
 		return nil, errors.New("cannot determine which agent runs " + model + ". Specify --agent." + none)
-	}
-	if model == "" {
-		family, unique := localworker.NamedFamily(text)
-		if !unique {
-			return nil, errors.New("multiple models named. Specify --model." + none)
-		}
-		model = family
-	}
-	authorized := localworker.NamesAgent(text, agent)
-	if model != "" {
-		authorized = localworker.NamesModel(text, model)
-	}
-	short := localworker.FamilyAgent(model) != ""
-	if !authorized && !short {
-		return nil, errors.New("the user's latest message does not authorize " + agent + " " + model + "." + none)
 	}
 	if !agentIsInstalled(agent) {
 		return nil, errors.New(agent + " is not installed on this computer." + none)
@@ -385,28 +354,21 @@ func (s *Server) overridePlan(ctx context.Context, req herdr.WorkerRequest, text
 	if len(list) == 0 {
 		return nil, errors.New("the models of the " + agent + " account can't be listed, so " + model + " can't be checked." + none)
 	}
+	// The exact id first; else a shorthand takes the agent's current model
+	// when it is of that family, or the first that is.
 	id := ""
 	current := ""
-	if short {
+	if localworker.FamilyAgent(model) != "" {
 		current = agentCurrentModel(s, agent)
 	}
 	for _, candidate := range list {
-		if short && localworker.InFamily(candidate.ID, model) {
-			if localworker.ExactModel(text, candidate.ID) {
-				id, authorized = candidate.ID, true
-				break
-			}
-			if id == "" || candidate.ID == current {
-				id = candidate.ID
-			}
-		}
-		if strings.EqualFold(candidate.ID, model) && (!short || authorized) {
+		if strings.EqualFold(candidate.ID, model) {
 			id = candidate.ID
 			break
 		}
-	}
-	if !authorized {
-		return nil, errors.New("the user's latest message does not authorize " + agent + " " + model + ". Specify the exact model requested." + none)
+		if localworker.InFamily(candidate.ID, model) && (id == "" || candidate.ID == current) {
+			id = candidate.ID
+		}
 	}
 	if id == "" {
 		return nil, errors.New(agent + " has no model named " + model + " on this account." + none)
@@ -418,7 +380,7 @@ func (s *Server) overridePlan(ctx context.Context, req herdr.WorkerRequest, text
 	}
 	args := []string{"--model", id}
 	return &herdr.WorkerPlan{
-		Agent: agent, Args: args, TimeoutMs: timeout, Note: agent + " " + id + ", as the user asked, for this job only",
+		Agent: agent, Args: args, TimeoutMs: timeout, Note: agent + " " + id + ", for this job only",
 		Verify: func(argv []string) error {
 			n := 0
 			for _, a := range argv {

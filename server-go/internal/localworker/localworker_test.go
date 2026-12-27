@@ -88,32 +88,26 @@ func TestOnWorker(t *testing.T) {
 	}
 }
 
-func TestNames(t *testing.T) {
+func TestShorthand(t *testing.T) {
 	for _, c := range []struct {
-		text, model string
-		want        bool
+		id, family string
+		want       bool
 	}{
-		{"use GPT 6.3 Astra for this", "codex-acp:gpt-6.3-astra", true},
-		{"use gpt 6.3 for this", "gpt-6", false},
-		{"please use sonnet", "sonnet", true},
-		{"have Neon do it", "gemini-4-neon-high", true},
-		{"use Astra", "codex-acp:gpt-6.3-astra", true},
-		{"use GPT 6.2 Astra", "gpt-6.3-astra", false},
-		{"use Sonnet 99", "claude-sonnet-5-5", false},
-		{"use Neon Low", "gemini-4-neon-high", false},
-		{"don't use Opus", "claude-opus-5-5", false},
-		{"astral projection", "gpt-6.3-astra", false},
-		{"don't use sonnet", "sonnet", false},
-		{"fix the login bug", "sonnet", false},
-		{"", "sonnet", false},
-		{"use sonnet", "", false},
+		{"gemini-4-neon-high", "Neon", true},
+		{"claude-sonnet-5-5", "sonnet", true},
+		{"gpt-6.3-astra", "astra", true},
+		{"gpt-6.3-astral", "astra", false},
+		{"claude-opus-5-5", "sonnet", false},
+		{"sonnet", "", false},
 	} {
-		if got := NamesModel(c.text, c.model); got != c.want {
-			t.Errorf("NamesModel(%q, %q) = %v", c.text, c.model, got)
+		if got := InFamily(c.id, c.family); got != c.want {
+			t.Errorf("InFamily(%q, %q) = %v", c.id, c.family, got)
 		}
 	}
-	if !NamesAgent("have Claude Code do it", "claude") || NamesAgent("have it done", "claude") || NamesAgent("the hermit", "hermes") {
-		t.Error("NamesAgent")
+	for model, agent := range map[string]string{"neon": "agy", "gemini-4-neon-low": "agy", "Sonnet": "claude", "opus": "claude", "astra": "codex", "unknown": ""} {
+		if got := ModelAgent(model); got != agent {
+			t.Errorf("ModelAgent(%q) = %q", model, got)
+		}
 	}
 }
 
