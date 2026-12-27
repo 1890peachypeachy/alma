@@ -32,6 +32,7 @@ func openBotsServerTestDB(t *testing.T) (*sql.DB, string) {
 }
 
 func TestServerBotPromptOverridesBashEnvAndExternalGroups(t *testing.T) {
+	t.Setenv("ALMA_USER_DATA_DIR", t.TempDir()) // not this machine's orchestration.json
 	ctx := context.Background()
 	db, dir := openBotsServerTestDB(t)
 	reg := bots.NewRegistry(func() *sql.DB { return db }, dir)
