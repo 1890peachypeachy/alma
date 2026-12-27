@@ -95,3 +95,60 @@ func TestSupervisionFallsBackLocally(t *testing.T) {
 		t.Fatal("tried more than once")
 	}
 }
+
+// Antigravity gives its quota notice as an ordinary reply: nobody looked at
+// the worker, so the local model does, and twice is a failure, not a report.
+func TestLimitNoticeIsNotAReport(t *testing.T) {
+	a, h, _ := newTurnAgent(t, `{"settings":{"threadId":"main"}}`)
+	a.SupervisorFallback = func(context.Context, string, string) string { return "sp:Ling" }
+	ctx := context.Background()
+	run := a.HerdrStopped(ctx, "stop", workerWatch(), "")
+	waitFor(t, h, func() bool { return len(h.turns) == 1 })
+	end := func(text string) string {
+		a.mu.Lock()
+		for _, r := range a.st.runs {
+			if sv(r, "id") == sv(run, "id") {
+				a.finishRunLocked(ctx, r, "done", &text, nil, true)
+			}
+		}
+		a.mu.Unlock()
+		return sv(a.GetRun(sv(run, "id")), "status")
+	}
+	notice := "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 40h44m34s."
+	if s := end(notice); s != "running" {
+		t.Fatal(s)
+	}
+	waitFor(t, h, func() bool { return len(h.turns) == 2 })
+	if !strings.HasPrefix(h.turns[1], "bg1|sp:Ling|") {
+		t.Fatal(h.turns[1])
+	}
+	if s := end(notice); s != "failed" {
+		t.Fatal(s)
+	}
+	for text, want := range map[string]bool{
+		"You've hit your limit · resets 3pm":                    true,
+		"Claude AI usage limit reached|1798330000":              true,
+		"The worker added a check for \"quota reached\". Done.": false,
+		"Finished: tests pass.":                                 false,
+	} {
+		if limitReply(text) != want {
+			t.Fatal(text)
+		}
+	}
+}
+
+// A worker's stop isn't left waiting for the account's limit to reset.
+func TestLimitErrorIsSupervisedLocally(t *testing.T) {
+	a, h, _ := newTurnAgent(t, `{"settings":{"threadId":"main"}}`)
+	a.SupervisorFallback = func(context.Context, string, string) string { return "sp:Ling" }
+	ctx := context.Background()
+	run := a.HerdrStopped(ctx, "stop", workerWatch(), "")
+	waitFor(t, h, func() bool { return len(h.turns) == 1 })
+	a.mu.Lock()
+	a.onErrorLocked(ctx, obj("threadId", "bg1", "code", "usage_limit", "resetAt", "2030-01-01T00:00:00Z"))
+	a.mu.Unlock()
+	waitFor(t, h, func() bool { return len(h.turns) == 2 })
+	if !strings.HasPrefix(h.turns[1], "bg1|sp:Ling|") || sv(a.GetRun(sv(run, "id")), "status") != "running" {
+		t.Fatal(h.turns[1])
+	}
+}

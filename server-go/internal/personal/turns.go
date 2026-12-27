@@ -585,6 +585,9 @@ func (a *Agent) scheduleFlushLocked() {
 // whole, so the client cuts a long one where it draws it and its Open full
 // text has the rest (Discord: Taichi94).
 func (a *Agent) finishRunLocked(ctx context.Context, run *jsonx.Object, status string, summary, errText *string, report bool, full ...string) {
+	if status == "done" && jsonx.Truthy(run.Val("herdr")) && summary != nil && limitReply(*summary) {
+		status, summary, errText = "failed", nil, summary
+	}
 	if status == "failed" && (errText == nil || *errText != "Stopped") && a.superviseLocallyLocked(ctx, run) {
 		return
 	}
@@ -2069,7 +2072,11 @@ func (a *Agent) onErrorLocked(ctx context.Context, data *jsonx.Object) {
 	if run == nil || (run.Val("status") != "running" && run.Val("status") != "waiting") || (run.Val("kind") == "routine" && !jsonx.Truthy(run.Val("resumed"))) {
 		return
 	}
-	if recoverable, resetAt := personalLimitInfo(data); recoverable && a.autoResumeUsageLimitEnabled(ctx) {
+	recoverable, resetAt := personalLimitInfo(data)
+	if recoverable && a.superviseLocallyLocked(ctx, run) {
+		return
+	}
+	if recoverable && a.autoResumeUsageLimitEnabled(ctx) {
 		retries := int(nv(run, "limitRetries"))
 		if retries < 4 {
 			run.Set("status", "waiting")
@@ -2357,6 +2364,15 @@ func uiLanguageIsChinese(tag string) (zh, set bool) {
 		return false, false
 	}
 	return l == "zh" || strings.HasPrefix(l, "zh-") || strings.HasPrefix(l, "zh_"), true
+}
+
+var limitReplyRE = lazyre.New(`(?i)^\s*(⚠️?\s*)?((individual )?quota reached|claude (ai )?usage limit reached|you['’]ve (hit|reached) your (\w+ ){0,2}limit)`)
+
+// limitReply: the whole reply is an account's limit notice. Some agents
+// (Antigravity) give it as an ordinary answer, so the turn ends well with
+// nothing looked at.
+func limitReply(text string) bool {
+	return len(text) < 400 && limitReplyRE.MatchString(text)
 }
 
 // superviseLocallyLocked: a look at a worker's stop that failed (its
