@@ -21,6 +21,7 @@ import (
 	"github.com/yetone/alma/server-go/internal/cron"
 	"github.com/yetone/alma/server-go/internal/cronops"
 	"github.com/yetone/alma/server-go/internal/dbrow"
+	"github.com/yetone/alma/server-go/internal/gbraincore"
 	"github.com/yetone/alma/server-go/internal/jsonx"
 	"github.com/yetone/alma/server-go/internal/msgtree"
 	"github.com/yetone/alma/server-go/internal/nodebridge"
@@ -392,6 +393,7 @@ func (s *Server) consultBot(ctx context.Context, gen *toolgen.Service, target *b
 	if target == nil {
 		return "", fmt.Errorf("bot not found")
 	}
+	brain, gbrainOK := gbraincore.ForBot(target)
 	soul := strings.TrimSpace(s.Bots.Registry.ReadSoul(target))
 	sysLines := []string{
 		fmt.Sprintf("You are %s (@%s), a specialist personal agent inside Alma.", target.Name, target.Slug),
@@ -402,12 +404,22 @@ func (s *Server) consultBot(ctx context.Context, gen *toolgen.Service, target *b
 	if soul != "" {
 		sysLines = append(sysLines, "\n--- SOUL.md ---\n"+soul)
 	}
+	if gbrainOK {
+		if ctxText := brain.Context(); ctxText != "" {
+			sysLines = append(sysLines, "\n--- GBrain ---\n"+ctxText)
+		}
+	}
 	sysLines = append(sysLines, "\nAnswer concisely, directly, and in character. Match the question's language.")
 	model := ""
 	if target.Model != nil {
 		model = *target.Model
 	}
 	prompt := fmt.Sprintf("Question from %s:\n%s", callerLabel, question)
+	if gbrainOK {
+		if recall := brain.Recall(ctx, question, gbraincore.RecallLimit); recall != "" {
+			prompt += "\n\n--- GBrain recall (top matches; ground your answer in these) ---\n" + recall
+		}
+	}
 	text, ok, _ := genSmallText(ctx, gen, s.DB, strings.Join(sysLines, "\n"), prompt, model, "[Bots] consult model failed")
 	if !ok || strings.TrimSpace(text) == "" {
 		return "", fmt.Errorf("bot consultation failed (no configured model or empty response)")
