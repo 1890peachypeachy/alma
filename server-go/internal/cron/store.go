@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/yetone/alma/server-go/internal/jsonx"
 )
@@ -473,6 +474,20 @@ func (s *Service) adoptRestartedRuns() bool {
 			exists, cronFor = s.threadCronFor(threadID)
 		}
 		k := mapKey(jobID)
+		if job := s.findJob(jobID); job != nil && runID != "" && s.active[k] == nil && get(run, "snoozeReason") == localUnavailable {
+			// It was waiting for the local model: it goes on waiting.
+			since := now
+			if at, err := time.Parse(time.RFC3339Nano, toStr(get(run, "startedAt"))); err == nil {
+				since = at.UnixMilli()
+			}
+			if get(job, "scheduleType") == "at" {
+				s.consumed[k] = true // switched off when it fired
+			}
+			info := &activeGen{jobID: jobID, startedAt: since, waitSince: since, runID: runID}
+			s.active[k] = info
+			s.waitForLocal(info)
+			continue
+		}
 		if s.findJob(jobID) == nil || !exists || runID == "" || s.active[k] != nil {
 			o.Set("completedAt", s.nowISO())
 			o.Set("error", restartedRunError)

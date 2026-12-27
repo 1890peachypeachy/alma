@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/yetone/alma/server-go/internal/deviceprofiles"
 	"github.com/yetone/alma/server-go/internal/jsonx"
 )
 
@@ -169,24 +168,89 @@ func (s *Service) pickModel() any {
 	return nil
 }
 
-// withFailover is the model and effort a run starts with: the job's, or the
-// fallback device-profiles.json names while the model's provider is
-// unreachable. The frame would get the same rewrite on /ws/threads
-// (deviceprofiles.ApplyFrameFailover); resolved here, the run's thread is
-// created with the model that answers in it.
-func withFailover(model any, effort string) (any, string) {
-	m, ok := model.(string)
-	if !ok {
-		return model, effort
+// localRecheckMS is how often a run waiting for the local model looks for it,
+// localWaitMaxMS how long it waits before it fails, which its owner is told.
+const (
+	localRecheckMS   = 2 * 60_000
+	localWaitMaxMS   = 2 * 60 * 60_000
+	localUnavailable = "local_model_unavailable"
+)
+
+// useLocal puts a run about to start on LocalModel. waits: that can't take
+// work now and the run stays open for it; an error: it waited long enough.
+// No other model is ever used in its place.
+func (s *Service) useLocal(jobID any, model *any, retryCount int) (waits bool, err error) {
+	if s.LocalModel == nil {
+		return false, nil
 	}
-	fallback, fallbackEffort, failedOver := deviceprofiles.ResolveModel(m)
-	if !failedOver {
-		return model, effort
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	m, ok, err := s.LocalModel(ctx)
+	k := mapKey(jobID)
+	if err == nil {
+		if ok {
+			*model = m
+		}
+		if prev := s.active[k]; prev != nil && prev.waitSince > 0 {
+			s.setRunSnooze(prev.runID, 0, "")
+		}
+		return false, nil
 	}
-	if fallbackEffort != "" {
-		effort = fallbackEffort
+	now := s.nowMS()
+	prev := s.active[k]
+	info := &activeGen{jobID: jobID, startedAt: now, retryCount: retryCount, waitSince: now}
+	if prev != nil && (retryCount > 0 || prev.limitRetries > 0 || prev.waitSince > 0) {
+		info.runID, info.limitRetries = prev.runID, prev.limitRetries
+		if prev.waitSince > 0 {
+			info.waitSince, info.startedAt = prev.waitSince, prev.startedAt
+		}
 	}
-	return fallback, effort
+	if info.runID == "" {
+		info.runID = s.startRun(jobID)
+	}
+	s.active[k] = info
+	if now-info.waitSince >= localWaitMaxMS {
+		return false, fmt.Errorf("The local model was unavailable for %d hours, so this run did not happen. No hosted model was used in its place (%w)", localWaitMaxMS/3_600_000, err)
+	}
+	log.Printf("[CronService] Job %q waits for the local model: %v", toStr(jobID), err)
+	s.waitForLocal(info)
+	return true, nil
+}
+
+// waitForLocal tries info's run again in localRecheckMS.
+func (s *Service) waitForLocal(info *activeGen) {
+	jk := mapKey(info.jobID)
+	wakeAt := s.nowMS() + localRecheckMS
+	info.snoozedUntil, info.lastActivityAt = wakeAt, wakeAt
+	s.setRunSnooze(info.runID, wakeAt, localUnavailable)
+	s.retry[jk] = s.setTimeout(localRecheckMS, func(t *task) { s.resumeWaiting(t, info) })
+}
+
+func (s *Service) resumeWaiting(t *task, info *activeGen) {
+	jk := mapKey(info.jobID)
+	delete(s.retry, jk)
+	if s.active[jk] != info {
+		return
+	}
+	job := s.getJob(info.jobID)
+	if job == nil || !(truthy(get(job, "enabled")) || s.consumed[jk]) {
+		s.recordRun(t, info.jobID, nil, "Job disabled while it waited for the local model", info.runID)
+		delete(s.active, jk)
+		delete(s.consumed, jk)
+		return
+	}
+	var err error
+	if get(job, "executionMode") == "main" {
+		err = s.executeMainSession(t, job, info.retryCount)
+	} else {
+		err = s.executeIsolated(t, job, info.retryCount)
+	}
+	if err != nil {
+		log.Printf("[CronService] Job %q gave up waiting: %v", toStr(info.jobID), err)
+		s.failRun(t, info.jobID, err.Error(), info.runID, "")
+		delete(s.active, jk)
+		delete(s.consumed, jk)
+	}
 }
 
 func (s *Service) executeIsolated(t *task, job any, retryCount int) error {
@@ -217,6 +281,9 @@ func (s *Service) executeIsolated(t *task, job any, retryCount int) error {
 	if retryCount > 0 {
 		title += fmt.Sprintf(" (Retry %d)", retryCount)
 	}
+	if waits, err := s.useLocal(id, &model, retryCount); waits || err != nil {
+		return err
+	}
 	effort := normalizeReasoningEffort(get(payload, "reasoningEffort"))
 	var workspaceID any
 	meta := jsonx.NewObject()
@@ -237,7 +304,6 @@ func (s *Service) executeIsolated(t *task, job any, retryCount int) error {
 			meta.Set("cronFor", deliverThread)
 		}
 	}
-	model, effort = withFailover(model, effort)
 	threadID, err := s.createThread(title, model, workspaceID, meta, effort)
 	if err != nil {
 		return err
@@ -245,7 +311,7 @@ func (s *Service) executeIsolated(t *task, job any, retryCount int) error {
 	runID := ""
 	limitRetries := 0
 	if prev := s.active[k]; prev != nil {
-		if retryCount > 0 || prev.limitRetries > 0 {
+		if retryCount > 0 || prev.limitRetries > 0 || prev.waitSince > 0 {
 			runID = prev.runID
 			limitRetries = prev.limitRetries
 		}
@@ -336,6 +402,9 @@ func (s *Service) executeMainSession(t *task, job any, retryCount int) error {
 		effort = normalizeReasoningEffort(get(payload, "reasoningEffort"))
 	}
 
+	if waits, err := s.useLocal(id, &model, retryCount); waits || err != nil {
+		return err
+	}
 	runID := s.waitForMainDispatch(t, id, tid, retryCount)
 	if runID == "" {
 		return nil
@@ -356,7 +425,6 @@ func (s *Service) executeMainSession(t *task, job any, retryCount int) error {
 			effort = normalizeReasoningEffort(bot.ReasoningEffort)
 		}
 	}
-	model, effort = withFailover(model, effort)
 	side, err := s.createThread("⏰ Cron: "+toStr(get(job, "name")), model, nullIfFalsy(workspaceID), meta, effort)
 	if err != nil {
 		return err
@@ -387,7 +455,7 @@ func nullIfFalsy(v any) any {
 func (s *Service) waitForMainDispatch(t *task, jobID any, threadID string, retryCount int) string {
 	k := mapKey(jobID)
 	runID := ""
-	if prev := s.active[k]; prev != nil && (retryCount > 0 || prev.limitRetries > 0) {
+	if prev := s.active[k]; prev != nil && (retryCount > 0 || prev.limitRetries > 0 || prev.waitSince > 0) {
 		runID = prev.runID
 	}
 	if runID == "" {
@@ -696,7 +764,7 @@ func cronLimitInfo(data any) (limit bool, resetAtMS int64, quota bool) {
 	return true, resetAtMS, quota
 }
 
-func (s *Service) setRunSnooze(runID string, untilMS int64) {
+func (s *Service) setRunSnooze(runID string, untilMS int64, reason string) {
 	if runID == "" {
 		return
 	}
@@ -706,8 +774,14 @@ func (s *Service) setRunSnooze(runID string, untilMS int64) {
 			continue
 		}
 		if o, ok := jsonx.AsObject(r); ok {
+			if untilMS == 0 { // it goes on
+				o.Delete("snoozedUntil")
+				o.Delete("snoozeReason")
+				_ = s.saveRuns()
+				return
+			}
 			o.Set("snoozedUntil", iso)
-			o.Set("snoozeReason", "usage_limit")
+			o.Set("snoozeReason", reason)
 			_ = s.saveRuns()
 			s.notify()
 		}
@@ -754,7 +828,7 @@ func (s *Service) onGenerationError(info *activeGen, data any) {
 		info.limitRetries++
 		info.snoozedUntil = wakeAt
 		info.lastActivityAt = wakeAt
-		s.setRunSnooze(info.runID, wakeAt)
+		s.setRunSnooze(info.runID, wakeAt, "usage_limit")
 		log.Printf("[CronService] Job %q hit usage limit; snoozed until %s (attempt %d/%d)",
 			toStr(info.jobID), time.UnixMilli(wakeAt).UTC().Format(time.RFC3339), info.limitRetries, cronLimitMaxRuns)
 		s.retry[jk] = s.setTimeout(float64(waitMS), func(t *task) {

@@ -2299,6 +2299,7 @@ func New(cfg Config) *Server {
 				}
 				return m
 			},
+			LocalModel: s.scheduledModel,
 			Notify: func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 				defer cancel()

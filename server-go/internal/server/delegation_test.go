@@ -342,3 +342,29 @@ func TestCheckInFollowsTheMemoryPolicy(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// One bot: its own conversation keeps the model it is set to, its scheduled
+// runs are local, and with Spark down they get no model rather than another.
+func TestSameBotDMAndScheduledRun(t *testing.T) {
+	r := newDelegRig(t, `["*"]`)
+	ctx := context.Background()
+	dm := r.dm["sila"]
+	mustExec(t, r.db, `UPDATE chat_threads SET model = 'hosted:m' WHERE id = ?`, dm)
+	mustExec(t, r.db, `INSERT INTO chat_threads (id, title, model, metadata, created_at, updated_at) VALUES ('th_cron', 'x', 'hosted:m', '{"isCron":true}', 1, 1)`)
+	if _, ok := r.s.scheduledThreadModel(ctx, r.db, dm); ok {
+		t.Fatal("the bot's own conversation was made local")
+	}
+	if m, ok, err := r.s.scheduledModel(ctx); m != "spark3-local:Ling" || !ok || err != nil {
+		t.Fatal(m, ok, err)
+	}
+	if m, ok := r.s.scheduledThreadModel(ctx, r.db, "th_cron"); m != "spark3-local:Ling" || !ok {
+		t.Fatal(m, ok)
+	}
+	r.policy(t, "http://127.0.0.1:9", `["*"]`)
+	if m, ok, err := r.s.scheduledModel(ctx); m != "" || !ok || err == nil {
+		t.Fatal(m, ok, err)
+	}
+	if m, why := r.s.automatedTurnModel(ctx, r.db, "th_cron", "x", "hosted:m", "hosted:m"); m != "" || why != "" {
+		t.Fatalf("%q %q", m, why)
+	}
+}

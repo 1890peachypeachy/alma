@@ -38,6 +38,7 @@ func (s *Server) heartbeatGoTick(r *router.Registry, dataDir string) *heartbeat.
 			}
 			return s.idleAgentTasks()
 		},
+		LocalModel: s.scheduledModel,
 		ToolModel: func() (any, error) {
 			res, err := toolmodel.Resolve(s.DB(), false)
 			if err != nil {

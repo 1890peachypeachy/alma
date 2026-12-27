@@ -9,9 +9,11 @@ package server
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -116,6 +118,52 @@ func (s *Server) supervisorFallback(ctx context.Context, thread, botID string) s
 		return ""
 	}
 	return w.AlmaModel()
+}
+
+// scheduledModel is cron.Service.LocalModel: under the policy every scheduled
+// agent run is local, whichever bot it is for and whatever that bot's own
+// conversation is set to.
+func (s *Server) scheduledModel(ctx context.Context) (string, bool, error) {
+	c, err := localworker.Load()
+	if err != nil {
+		return "", true, err
+	}
+	if c == nil || !c.Enabled {
+		return "", false, nil
+	}
+	w, err := workerFinder.Find(ctx, c)
+	if err != nil {
+		return "", true, err
+	}
+	return w.AlmaModel(), true, nil
+}
+
+// scheduledThreadModel is the model an automated turn (a recovery after a
+// restart, a finished background task) gets in a scheduled run's thread; ok
+// false: another thread, or no policy.
+func (s *Server) scheduledThreadModel(ctx context.Context, db *sql.DB, threadID string) (string, bool) {
+	if db == nil || threadID == "" {
+		return "", false
+	}
+	if c, err := localworker.Load(); err == nil && (c == nil || !c.Enabled) {
+		return "", false
+	}
+	var raw sql.NullString
+	if db.QueryRowContext(ctx, `SELECT metadata FROM chat_threads WHERE id = ?`, threadID).Scan(&raw) != nil {
+		return "", false
+	}
+	var meta struct {
+		IsCron bool `json:"isCron"`
+	}
+	if json.Unmarshal([]byte(raw.String), &meta) != nil || !meta.IsCron {
+		return "", false
+	}
+	m, _, err := s.scheduledModel(ctx)
+	if err != nil {
+		log.Printf("[Delegation] scheduled thread %s: %v", threadID, err)
+		return "", true
+	}
+	return m, true
 }
 
 // delegationText is the shared instructions for a bot's own prompt.

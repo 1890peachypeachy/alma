@@ -160,3 +160,15 @@ func TestInstructions(t *testing.T) {
 		t.Error("supervisor")
 	}
 }
+
+func TestSkillPathsGoInTheHerdrBrief(t *testing.T) {
+	const path = "~/.config/alma/skills/<name>/SKILL.md"
+	if !strings.Contains(Instructions(Supervisor), path) {
+		t.Fatal("a supervisor is not told to pass skill paths")
+	}
+	for _, role := range []Role{Isolated, ReadOnly} { // no herdr chats
+		if strings.Contains(Instructions(role), path) {
+			t.Fatal(role)
+		}
+	}
+}

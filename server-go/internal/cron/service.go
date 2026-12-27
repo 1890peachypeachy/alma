@@ -49,6 +49,12 @@ type Service struct {
 	// it every run failed with "No model configured" (Discord: humorce).
 	// nil or "" keeps that failure.
 	PickModel func(ctx context.Context) string
+	// LocalModel is the one model agent runs use where the delegation policy
+	// is on, whatever the job, its bot or its chat is set to. ok false: no
+	// policy, the run picks its model as set. An error: that model can't take
+	// work now, so the run waits for it (waitForLocal) and never goes to
+	// another. nil: no policy.
+	LocalModel func(ctx context.Context) (model string, ok bool, err error)
 	// GoOps answers an op in Go before Node is asked (G10, internal/cronops);
 	// handled=false, or a nil GoOps (the kill switch), asks Node.
 	GoOps func(op string, body *jsonx.Object) (out *jsonx.Object, handled bool, err error)
@@ -149,6 +155,7 @@ type activeGen struct {
 	retryCount      int
 	limitRetries    int
 	snoozedUntil    int64 // Unix ms while snoozed on a usage/rate limit
+	waitSince       int64 // Unix ms since when it waits for the local model
 	runID           string
 	attemptID       string
 	settling        bool

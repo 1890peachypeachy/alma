@@ -100,7 +100,8 @@ func ResolveModel(model string) (resolved string, effort string, failedOver bool
 
 // ApplyFrameFailover inspects a generate_response or steer_generation frame
 // and rewrites data.model (and data.reasoningEffort) to the configured fallback
-// when the target provider is unreachable.
+// when the target provider is unreachable. Only a person's own message moves:
+// scheduled and other automated turns stay on their model and fail or wait.
 func ApplyFrameFailover(msg []byte) []byte {
 	cfg, _, _ := load()
 	if cfg == nil || len(cfg.Failover) == 0 {
@@ -116,6 +117,10 @@ func ApplyFrameFailover(msg []byte) []byte {
 	}
 	data, ok := root["data"].(map[string]any)
 	if !ok || data == nil {
+		return msg
+	}
+	switch src, _ := data["source"].(string); src {
+	case "cron", "heartbeat", "dispatch", "routed", "recovery", "background-resume":
 		return msg
 	}
 	model, _ := data["model"].(string)

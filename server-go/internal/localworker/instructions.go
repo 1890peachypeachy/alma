@@ -4,7 +4,7 @@ import "strings"
 
 // InstructionsVersion names the shared delegation instructions; raise it with
 // any change to their meaning.
-const InstructionsVersion = "orchestrator-worker/1"
+const InstructionsVersion = "orchestrator-worker/2"
 
 // Role is who reads the instructions.
 type Role int
@@ -32,7 +32,7 @@ func Instructions(role Role) string {
 		"- You plan, hand out and check; a worker does the substantial work. Answer quick questions and make small checks yourself.",
 		"- Give a worker one job at a time, complete in itself: the goal, the inputs, the limits, what done means, and the evidence to bring back.",
 		"- Workers run on the local Spark model. Alma sets that and checks it, whatever model or agent a call, a profile or an old chat names. If it is unavailable the call fails: tell the user the job is waiting. Never look for another model yourself, and never do the work with a coding CLI's own subagents instead.",
-		"- The one exception is the user naming another agent or model for this job in their latest message. Then run `alma herdr new --agent <agent> --model <model>`: Alma checks the account, the model and what really started. It holds for that job only. If it is refused, tell the user why; don't pick a substitute.")
+		"- The one exception is the user naming another agent or model for this job in their latest message. Then run `alma herdr new --agent <agent> --model <model>`: Alma checks the account, the model and what really started. It holds for that job only. If it is refused, tell the user why; don't pick a substitute. A scheduled run has no such exception: it and its workers are always local.")
 	switch role {
 	case Isolated:
 		lines = append(lines,
@@ -43,6 +43,7 @@ func Instructions(role Role) string {
 	default:
 		lines = append(lines,
 			"- Research, analysis or anything long: `alma personal dispatch --title \"<title>\" \"<task>\"`. Small lookups: the Task tool. Coding, builds and git: `alma herdr new --workspace <w> --title \"<title>\" \"<task>\"`, one chat a job.",
+			"- A herdr worker does not have your skills. When the job needs domain skills, name each one in the brief by its exact path, `~/.config/alma/skills/<name>/SKILL.md`, and say to read those files, and the files they point to, before starting. Check that the path exists, pass only the ones the job needs, and don't paste, copy or link skills into the worker's own folders.",
 			"- Don't poll or wait. You are told when a worker stops, asks something, runs late or disappears.")
 	}
 	lines = append(lines,

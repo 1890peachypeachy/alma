@@ -51,6 +51,9 @@ type GoTick struct {
 	Tasks func() (string, bool)
 	// ToolModel is getEffectiveToolModel().model; httpx.ErrDefer: Node's.
 	ToolModel func() (any, error)
+	// LocalModel is cron.Service.LocalModel: where it says so the ticks run
+	// on that model alone, and are skipped while it can't take work.
+	LocalModel func(ctx context.Context) (model string, ok bool, err error)
 	// Telegram posts body to url (telegramBareFetch).
 	Telegram func(ctx context.Context, url string, body []byte) error
 	Now      func() time.Time
@@ -771,6 +774,17 @@ func (s *Service) goTick() bool {
 		log.Printf("[Heartbeat] tick goes to Node (model: %v)", err)
 		return false
 	}
+	if g.LocalModel != nil {
+		m, ok, err := g.LocalModel(c)
+		if err != nil {
+			log.Printf("[Heartbeat] skipped: %v", err)
+			st.lastTick = now
+			return true
+		}
+		if ok {
+			model = m
+		}
+	}
 
 	// From here on the tick is Go's (Node sets these before its sends).
 	st.lastTick = now
@@ -1106,6 +1120,11 @@ func (s *Service) retryMain(c context.Context, threadID, message string) bool {
 		}
 		if main, err = str(dig(st, "chat", "defaultModel")); err != nil || main == "" {
 			return false
+		}
+	}
+	if g.LocalModel != nil {
+		if _, ok, err := g.LocalModel(c); ok || err != nil {
+			return false // it ran on the only model it may use
 		}
 	}
 	frame := turnFrame(threadID, main, message)
