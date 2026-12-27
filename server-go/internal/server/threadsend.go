@@ -161,7 +161,21 @@ func readThreadSendRow(ctx context.Context, db *sql.DB, id string) (*threadSendR
 // threadSendIdle is the route while Node is idle, and also steers a live
 // Node-less Go turn after Node wakes up (e.g. for a tool shell; Node has no
 // activeGenerations entry for a Node-less turn and would return 409, Discord: SongRenShuo).
-func (s *Server) threadSendIdle(w http.ResponseWriter, r *http.Request, b []byte, over bool) error {
+func (s *Server) threadSendIdle(w http.ResponseWriter, r *http.Request, b []byte, over bool) (result error) {
+	pinned, err := s.privateChatModel(r.Context(), router.Param(r, "threadId"), "")
+	if err != nil {
+		httpx.Error(w, r, http.StatusServiceUnavailable, "Private chat unavailable")
+		return nil
+	}
+	if pinned != "" {
+		// Node's threadSendCore would pick again from enabled providers.
+		defer func() {
+			if errors.Is(result, httpx.ErrDefer) {
+				httpx.Error(w, r, http.StatusServiceUnavailable, "Private chat unavailable")
+				result = nil
+			}
+		}()
+	}
 	db := s.DB()
 	if db == nil || s.Threads == nil || s.Threads.Gen() == nil {
 		return httpx.ErrDefer
@@ -254,7 +268,10 @@ func (s *Server) threadSendIdle(w http.ResponseWriter, r *http.Request, b []byte
 		return httpx.ErrDefer
 	}
 
-	model, why := s.automatedTurnModel(ctx, db, threadID, "ThreadSend", in.model, thread.model)
+	model, why := pinned, ""
+	if pinned == "" {
+		model, why = s.automatedTurnModel(ctx, db, threadID, "ThreadSend", in.model, thread.model)
+	}
 	if why != "" {
 		log.Printf("[ThreadSend] thread %s: model pick goes to Node (%s)", threadID, why)
 		return httpx.ErrDefer

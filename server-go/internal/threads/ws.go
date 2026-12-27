@@ -122,6 +122,9 @@ type Service struct {
 	// BusyFork forks a send to the personal agent's busy main
 	// conversation (G249, busyfork.go); nil: Node's.
 	BusyFork BusyForkFunc
+	// PrivateModel runs before failover, dedupe, steering and forwarding to Node.
+	PrivateModel func(context.Context, string, string) (string, error)
+
 	// OnRoomSend intercepts a human user's generate_response on a collaborative
 	// Bot Room thread: persists the user row and delegates floor scheduling to
 	// bots.Orchestrator. Returns true if handled.
@@ -435,7 +438,12 @@ func (s *Service) onMessage(c *wshub.Client, msg []byte) {
 			msg = deviceprofiles.InjectFrameSender(msg, prof, c.Request.Header.Get(deviceprofiles.DeviceHeader))
 		}
 	}
-	msg = deviceprofiles.ApplyFrameFailover(msg)
+	var failure []byte
+	msg, failure = s.RouteFrame(msg)
+	if failure != nil {
+		c.Send(failure)
+		return
+	}
 	s.stopSubagentsOf(msg)
 	if s.OnRoomSend != nil && s.OnRoomSend(msg) {
 		return
@@ -808,4 +816,34 @@ func Run(ctx context.Context, r *router.Registry, s *Service) {
 	if r.Enabled(Group) {
 		go s.Channel.RunUpstream(ctx)
 	}
+}
+
+// RouteFrame returns either the frame to dispatch or an error for the sender.
+// An omitted model must also be pinned, since downstream defaults may be hosted.
+func (s *Service) RouteFrame(msg []byte) (frame, failure []byte) {
+	var f struct {
+		Type string                     `json:"type"`
+		Data map[string]json.RawMessage `json:"data"`
+	}
+	if s.PrivateModel == nil || json.Unmarshal(msg, &f) != nil || (f.Type != "generate_response" && f.Type != "steer_generation") {
+		return deviceprofiles.ApplyFrameFailover(msg), nil
+	}
+	var thread, bot string
+	_ = json.Unmarshal(f.Data["threadId"], &thread)
+	_ = json.Unmarshal(f.Data["botId"], &bot)
+	model, err := s.PrivateModel(context.Background(), thread, bot)
+	if err != nil {
+		return nil, jsonx.Marshal(map[string]any{"type": "generation_error", "data": map[string]any{
+			"threadId": thread, "error": "Private chat unavailable. Check local Spark and retry.",
+		}})
+	}
+	if model == "" {
+		return deviceprofiles.ApplyFrameFailover(msg), nil
+	}
+	var root map[string]json.RawMessage
+	_ = json.Unmarshal(msg, &root)
+	f.Data["model"], _ = json.Marshal(model)
+	root["data"], _ = json.Marshal(f.Data)
+	out, _ := json.Marshal(root)
+	return out, nil
 }

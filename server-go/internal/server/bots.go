@@ -424,6 +424,16 @@ func (s *Server) consultBot(ctx context.Context, gen *toolgen.Service, target *b
 	if target == nil {
 		return "", fmt.Errorf("bot not found")
 	}
+	var model string
+	if strings.EqualFold(target.Slug, "freud") {
+		var err error
+		model, err = privateSpark(ctx, s.DB(), target.ID)
+		if err != nil {
+			return "", err
+		}
+	} else {
+		model = consultBotModel(target, s.DB())
+	}
 	brain, gbrainOK := gbraincore.ForBot(target)
 	soul := strings.TrimSpace(s.Bots.Registry.ReadSoul(target))
 	sysLines := []string{
@@ -441,7 +451,6 @@ func (s *Server) consultBot(ctx context.Context, gen *toolgen.Service, target *b
 		}
 	}
 	sysLines = append(sysLines, "\nAnswer concisely, directly, and in character. Match the question's language.")
-	model := consultBotModel(target, s.DB())
 	prompt := fmt.Sprintf("Question from %s:\n%s", callerLabel, question)
 	if gbrainOK {
 		if recall := brain.Recall(ctx, question, gbraincore.RecallLimit); recall != "" {
@@ -1067,6 +1076,11 @@ func (h *serverBotHost) StartBotTurn(ctx context.Context, opts bots.StartBotTurn
 		return fmt.Errorf("threads service unavailable")
 	}
 	model := opts.Model
+	if pinned, err := h.s.privateChatModel(ctx, opts.ThreadID, opts.BotID); err != nil {
+		return err
+	} else if pinned != "" {
+		model = pinned
+	}
 	if model == "" {
 		model = h.ThreadModel(ctx, opts.ThreadID)
 	}

@@ -144,7 +144,7 @@ func (f *Finder) Find(ctx context.Context, c *Config) (*Worker, error) {
 		return &w, nil
 	}
 	f.mu.Unlock()
-	w, err := f.discover(ctx, c)
+	w, err := f.Discover(ctx, c)
 	if err != nil {
 		return nil, err
 	}
@@ -170,7 +170,8 @@ func (f *Finder) Find(ctx context.Context, c *Config) (*Worker, error) {
 	return &out, nil
 }
 
-func (f *Finder) discover(ctx context.Context, c *Config) (*Worker, error) {
+// Discover reads the served model without sending a tool probe or any chat data.
+func (f *Finder) Discover(ctx context.Context, c *Config) (*Worker, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+"/models", nil)
 	if err != nil {
 		return nil, Unavailable("bad address")

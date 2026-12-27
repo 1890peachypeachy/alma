@@ -90,7 +90,8 @@ func newConsultModelRig(t *testing.T, policy string) *consultModelRig {
 	t.Helper()
 	db, dir := openBotsServerTestDB(t)
 	t.Setenv("ALMA_USER_DATA_DIR", dir)
-	if policy != "" {
+	t.Setenv("GBRAIN_BIN", filepath.Join(dir, "missing-gbrain"))
+	if policy != "" && policy != "local" {
 		if err := os.WriteFile(filepath.Join(dir, "orchestration.json"), []byte(policy), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -105,6 +106,10 @@ func newConsultModelRig(t *testing.T, policy string) *consultModelRig {
 		body:   `{"id":"c1","object":"chat.completion","created":1,"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"answer"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`,
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/v1/models" {
+			_, _ = io.WriteString(w, `{"data":[{"id":"m"}]}`)
+			return
+		}
 		b, _ := io.ReadAll(req.Body)
 		r.mu.Lock()
 		r.bodies = append(r.bodies, string(b))
@@ -119,6 +124,12 @@ func newConsultModelRig(t *testing.T, policy string) *consultModelRig {
 	if _, err := db.Exec(`INSERT INTO providers (id, name, type, api_key, models, available_models, base_url, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, 'c', 'u')`,
 		"fake", "Fake", "custom", "k", `["m"]`, `[{"id":"m"}]`, srv.URL+"/v1"); err != nil {
 		t.Fatal(err)
+	}
+	if policy == "local" {
+		mustExec(t, db, `UPDATE providers SET id='spark3-local' WHERE id='fake'`)
+		if err := os.WriteFile(filepath.Join(dir, "orchestration.json"), []byte(`{"enabled":true,"provider":"spark3-local","baseUrl":"`+srv.URL+`/v1","isolated":["freud"]}`), 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	model := "fake:m"
 	soulPath := filepath.Join(dir, "SOUL.md")
@@ -169,7 +180,7 @@ func (r *consultModelRig) request(t *testing.T) chatRequest {
 }
 
 func TestConsultBotReadsGBrain(t *testing.T) {
-	r := newConsultModelRig(t, `{"enabled":true,"provider":"p","baseUrl":"http://h/v1","isolated":["freud"]}`)
+	r := newConsultModelRig(t, "local")
 	if err := os.WriteFile(filepath.Join(r.dir, "gbrain-core-freud.md"), []byte("Freud core context."), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -209,7 +220,7 @@ func TestConsultBotReadsGBrain(t *testing.T) {
 }
 
 func TestConsultBotGBrainFailureDoesNotBreak(t *testing.T) {
-	r := newConsultModelRig(t, `{"enabled":true,"provider":"p","baseUrl":"http://h/v1","isolated":["freud"]}`)
+	r := newConsultModelRig(t, "local")
 	t.Setenv("GBRAIN_BIN", "/nonexistent")
 
 	got, err := r.s.consultBot(context.Background(), r.gen, r.target, "hello", "tester")
@@ -224,6 +235,7 @@ func TestConsultBotGBrainFailureDoesNotBreak(t *testing.T) {
 
 func TestConsultBotMalformedPolicySkipsGBrain(t *testing.T) {
 	r := newConsultModelRig(t, `{`)
+	r.target.Slug = "specialist"
 	script := filepath.Join(r.dir, "gbrain-fake")
 	if err := os.WriteFile(script, []byte("#!/bin/sh\nprintf 'Freud recall.\\n'\n"), 0o755); err != nil {
 		t.Fatal(err)
@@ -302,6 +314,7 @@ func TestConsultBotFailureMessages(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newConsultModelRig(t, `{"enabled":true,"provider":"p","baseUrl":"http://h/v1","isolated":["freud"]}`)
+			r.target.Slug = "specialist"
 			tc.setup(t, r)
 			_, err := r.s.consultBot(context.Background(), r.gen, r.target, "hello", "tester")
 			if err == nil {

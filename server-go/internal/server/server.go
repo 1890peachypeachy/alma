@@ -659,6 +659,7 @@ func New(cfg Config) *Server {
 
 	s.Threads = threads.New(func() string { return "ws://" + s.Child.Addr() + "/ws/threads" }, s.Secret, s.waitReady, s.admitWS,
 		func(r *http.Request) bool { return isPhoneRequest(r.Header) })
+	s.Threads.PrivateModel = s.privateChatModel
 	// The per-thread todo lists: /api/todos, a Go turn's /todo, and the
 	// lists Node broadcasts.
 	todoStore := &todos.Store{}

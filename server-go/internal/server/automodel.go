@@ -121,6 +121,13 @@ func pickAutoModel(in autoModelInputs) (model, source, why string) {
 // preferred) on Go's reads; why != "": Node picks (a value or a read this
 // port leaves to it).
 func (s *Server) automatedTurnModel(ctx context.Context, db *sql.DB, threadID, logTag, preferred string, threadModel any) (string, string) {
+	// Recovery and background continuations must not select a recent hosted
+	// model for a private conversation. Empty with no deferral stops the turn.
+	if threadID != "" && s.Bots != nil {
+		if pinned, err := s.privateChatModel(ctx, threadID, ""); err != nil || pinned != "" {
+			return pinned, ""
+		}
+	}
 	if m, ok := s.scheduledThreadModel(ctx, db, threadID); ok {
 		return m, "" // never the next enabled model; "" fails the turn
 	}
