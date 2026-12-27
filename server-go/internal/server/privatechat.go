@@ -15,6 +15,14 @@ var errPrivateRoute = errors.New("private chat requires the isolated local Spark
 // A client override cannot release a private DM or a branch from the policy.
 func (s *Server) privateChatModel(ctx context.Context, thread, explicit string) (string, error) {
 	db := s.DB()
+	id, err := privateOwner(ctx, db, thread, explicit)
+	if err != nil || id == "" {
+		return "", err
+	}
+	return privateSpark(ctx, db, id)
+}
+
+func privateOwner(ctx context.Context, db *sql.DB, thread, explicit string) (string, error) {
 	if db == nil {
 		return "", errPrivateRoute
 	}
@@ -35,7 +43,7 @@ func (s *Server) privateChatModel(ctx context.Context, thread, explicit string) 
 	if err != nil {
 		return "", errPrivateRoute
 	}
-	return privateSpark(ctx, db, id)
+	return id, nil
 }
 
 // The privacy boundary survives a missing/disabled policy and a changed

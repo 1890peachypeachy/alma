@@ -20,6 +20,8 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/yetone/alma/server-go/internal/acproutes"
+	"github.com/yetone/alma/server-go/internal/acpsession"
 	"github.com/yetone/alma/server-go/internal/bots"
 	"github.com/yetone/alma/server-go/internal/herdr"
 	"github.com/yetone/alma/server-go/internal/httpx"
@@ -35,7 +37,10 @@ var workerFinder localworker.Finder
 var (
 	agentIsInstalled  = herdr.AgentInstalled
 	agentCurrentModel = func(s *Server, agent string) string { return s.herdrSvc.CurrentModel(agent) }
-	agentKnownModel   = func(s *Server, agent, model string) (string, bool) { return s.herdrSvc.KnownModel(agent, model) }
+	agentModels       = func(s *Server, agent string) []herdr.AgentModel { return s.herdrSvc.WorkerModels(agent) }
+	agyUsage          = func(ctx context.Context) ([]acproutes.Window, error) {
+		return (&acproutes.Service{Host: acpsession.DefaultHost()}).ReadAgyUsage(ctx)
+	}
 )
 
 // delegator is the bot whose conversation thread is, and the policy when it
@@ -45,6 +50,20 @@ func (s *Server) delegator(ctx context.Context, thread, botID string) (*localwor
 	b := localworker.Bot{ID: bots.DefaultBotID, Slug: bots.DefaultBotID, Default: true}
 	if err != nil {
 		return nil, b, err
+	}
+	// Check persisted ownership before rollout or caller-selected identity.
+	if s.Bots != nil && (thread != "" || botID != "") {
+		id, err := privateOwner(ctx, s.DB(), thread, botID)
+		if err != nil {
+			return nil, b, err
+		}
+		if id != "" {
+			b = localworker.Bot{ID: id, Slug: "freud"}
+			if c == nil || !c.Enabled || c.Provider != "spark3-local" || !c.IsIsolated(b) {
+				return nil, b, errPrivateRoute
+			}
+			return c, b, nil
+		}
 	}
 	if c == nil || !c.Enabled {
 		return nil, b, nil
@@ -70,8 +89,8 @@ func (s *Server) subagentWorker(ctx context.Context, in taskresolve.Input) (task
 	if c == nil {
 		return taskresolve.Worker{}, false, ""
 	}
-	if m := in.Model; m != "" && localworker.NamesModel(s.originWords(ctx, in.ThreadID), m) && !s.isLocal(c, m) {
-		return taskresolve.Worker{}, true, overrideByHerdr(m)
+	if m := in.Model; m != "" && !isLocal(ctx, c, m) {
+		return taskresolve.Worker{}, true, overrideByHerdr(c, b, m)
 	}
 	w, err := workerFinder.Find(ctx, c)
 	if err != nil {
@@ -80,25 +99,35 @@ func (s *Server) subagentWorker(ctx context.Context, in taskresolve.Input) (task
 	return taskresolve.Worker{Model: w.AlmaModel(), ReadOnly: c.IsReadOnly(b)}, true, ""
 }
 
-func (s *Server) isLocal(c *localworker.Config, model string) bool {
-	return strings.HasPrefix(model, c.Provider+":")
+func isLocal(ctx context.Context, c *localworker.Config, model string) bool {
+	if localworker.ModelAgent(model) != "" {
+		return false
+	}
+	if strings.Contains(model, ":") && !strings.HasPrefix(model, c.Provider+":") {
+		return false
+	}
+	w, err := workerFinder.Find(ctx, c)
+	return err == nil && (strings.EqualFold(model, w.Model) || strings.EqualFold(model, w.AlmaModel()))
 }
 
-func overrideByHerdr(model string) string {
-	return "The user asked for " + model + ". Another model can only be checked before it starts in a herdr chat of its own: run `alma herdr new --agent <agent> --model <model>` for this job. Nothing was started."
+func overrideByHerdr(c *localworker.Config, b localworker.Bot, model string) string {
+	if c.IsIsolated(b) || c.IsReadOnly(b) {
+		return b.Slug + " is local-only and cannot request " + model + ". Nothing was started."
+	}
+	return "Cannot run " + model + " through Task or personal dispatch. Only a new Herdr chat can verify an override authorized by the user's latest message. Use `alma herdr new --agent <agent> --model <model>` for that job. Nothing was started."
 }
 
 // dispatchModel is personal.Agent.WorkerModel.
 func (s *Server) dispatchModel(ctx context.Context, source, botID, asked, model string) (string, error) {
-	c, _, err := s.delegator(ctx, source, botID)
+	c, b, err := s.delegator(ctx, source, botID)
 	if err != nil {
 		return "", err
 	}
 	if c == nil {
 		return model, nil
 	}
-	if asked != "" && !s.isLocal(c, asked) && localworker.NamesModel(s.originWords(ctx, source), asked) {
-		return "", errors.New(overrideByHerdr(asked))
+	if asked != "" && !isLocal(ctx, c, asked) {
+		return "", errors.New(overrideByHerdr(c, b, asked))
 	}
 	w, err := workerFinder.Find(ctx, c)
 	if err != nil {
@@ -200,6 +229,14 @@ func (s *Server) setupPersonalDelegation(a *personal.Agent) {
 	}
 }
 
+// A scheduled thread cannot continue a previously hosted pane, even if
+// the follow record still names its owner.
+func (s *Server) isCronThread(ctx context.Context, thread string) bool {
+	var cron bool
+	db := s.DB()
+	return db == nil || db.QueryRowContext(ctx, `SELECT COALESCE(json_extract(NULLIF(metadata,''),'$.isCron'),0) FROM chat_threads WHERE id=?`, thread).Scan(&cron) != nil || cron
+}
+
 // originWords is the user's latest message in thread, as they sent it from an
 // app: never one Alma wrote for them (a routine, a dispatch, a recovery, a
 // room), nor in a thread of dispatched work. Only these words can name
@@ -210,7 +247,7 @@ func (s *Server) originWords(ctx context.Context, thread string) string {
 		return ""
 	}
 	var run any
-	if db.QueryRowContext(ctx, `SELECT CASE WHEN json_valid("metadata") THEN COALESCE(json_extract("metadata", '$.personalRun'), json_extract("metadata", '$.botRoutine')) END FROM "chat_threads" WHERE "id" = ?`, thread).Scan(&run) != nil || run != nil {
+	if db.QueryRowContext(ctx, `SELECT CASE WHEN json_valid("metadata") THEN COALESCE(json_extract("metadata", '$.personalRun'), json_extract("metadata", '$.botRoutine'), NULLIF(json_extract("metadata", '$.isCron'),0)) ELSE NULLIF("metadata",'') END FROM "chat_threads" WHERE "id" = ?`, thread).Scan(&run) != nil || run != nil {
 		return ""
 	}
 	var msg, meta string
@@ -260,13 +297,17 @@ func (s *Server) herdrWorker(ctx context.Context, req herdr.WorkerRequest) (*her
 	}
 	timeout := float64(c.Timeout().Milliseconds())
 	if req.Pane != "" {
+		if req.Model != "" || req.Asked != "" {
+			return nil, errors.New("an existing chat cannot change agent or model. Open a new chat for an override. Nothing was sent")
+		}
 		// More for a chat this conversation already gave work to, a hosted
 		// one opened for this job or before the policy included.
 		owner, _ := s.herdrFollowerOf(req.Thread)
 		if owner != "" && req.Owner == owner {
-			return &herdr.WorkerPlan{TimeoutMs: timeout}, nil
-		}
-		if req.Owner != "" {
+			if !s.isCronThread(ctx, req.Thread) {
+				return &herdr.WorkerPlan{TimeoutMs: timeout}, nil
+			}
+		} else if req.Owner != "" {
 			return nil, errors.New("that chat works for another conversation; open a new one with `alma herdr new`")
 		}
 		if w, err := workerFinder.Find(ctx, c); err == nil && req.Agent == "codex" && w.OnWorker(req.Argv) {
@@ -274,14 +315,10 @@ func (s *Server) herdrWorker(ctx context.Context, req herdr.WorkerRequest) (*her
 		}
 		return nil, errors.New("that chat does not run on the local worker, so it was sent nothing. Open a new one with `alma herdr new`")
 	}
-	words := s.originWords(ctx, req.Thread)
-	agentNamed := req.Asked != "" && localworker.NamesAgent(words, req.Asked)
-	modelNamed := req.Model != "" && localworker.NamesModel(words, req.Model)
-	if agentNamed || modelNamed {
-		w, _ := workerFinder.Find(ctx, c)
-		if w == nil || !strings.EqualFold(req.Model, w.Model) {
-			return s.overridePlan(req, agentNamed, modelNamed, timeout)
-		}
+	explicit := req.Asked != "" || req.Model != ""
+	local := req.Model != "" && (req.Asked == "" || req.Asked == "codex") && isLocal(ctx, c, req.Model)
+	if explicit && !local {
+		return s.overridePlan(ctx, req, s.originWords(ctx, req.Thread), timeout)
 	}
 	w, err := workerFinder.Find(ctx, c)
 	if err != nil {
@@ -291,9 +328,6 @@ func (s *Server) herdrWorker(ctx context.Context, req herdr.WorkerRequest) (*her
 		return nil, localworker.Unavailable("the codex command that drives it is not installed")
 	}
 	note := "local Spark (" + w.Model + ")"
-	if req.Asked != "" || req.Model != "" {
-		note += "; the agent or model in the call was not used, because the user's latest message does not name it"
-	}
 	return &herdr.WorkerPlan{
 		Agent: "codex", Args: w.CodexArgs(codexMCPServers(codexConfig())), Note: note, TimeoutMs: timeout,
 		Verify: func(argv []string) error {
@@ -305,48 +339,94 @@ func (s *Server) herdrWorker(ctx context.Context, req herdr.WorkerRequest) (*her
 	}, nil
 }
 
-// overridePlan is the agent and model the user named, checked: exact names,
-// on an account whose plan covers it.
-func (s *Server) overridePlan(req herdr.WorkerRequest, agentNamed, modelNamed bool, timeout float64) (*herdr.WorkerPlan, error) {
+// overridePlan never returns a local plan. Both user authorization and the
+// account's picker are required, even when the CLI supplied a full ID.
+func (s *Server) overridePlan(ctx context.Context, req herdr.WorkerRequest, text string, timeout float64) (*herdr.WorkerPlan, error) {
 	const none = " Nothing was started, and no other model was used in its place."
-	agent, model := req.Asked, req.Model
+	agent, model := strings.ToLower(req.Asked), req.Model
+	if text == "" {
+		return nil, errors.New("cannot authorize " + agent + " " + model + ": no eligible latest user message. Scheduled and automated runs are local-only." + none)
+	}
 	if agent == "" {
-		return nil, errors.New("the user named the model " + model + "; say which agent runs it too (--agent)." + none)
+		agent = localworker.ModelAgent(model)
 	}
-	if !agentNamed && !modelNamed {
-		return nil, errors.New("the user's latest message names neither " + agent + " nor " + model + "." + none)
+	if agent == "" {
+		return nil, errors.New("cannot determine which agent runs " + model + ". Specify --agent." + none)
 	}
-	if model != "" && !modelNamed {
-		return nil, errors.New("the user asked for " + agent + " but not for the model " + model + "; leave --model out, or ask them which." + none)
+	if model == "" {
+		family, unique := localworker.NamedFamily(text)
+		if !unique {
+			return nil, errors.New("multiple models named. Specify --model." + none)
+		}
+		model = family
+	}
+	authorized := localworker.NamesAgent(text, agent)
+	if model != "" {
+		authorized = localworker.NamesModel(text, model)
+	}
+	short := localworker.FamilyAgent(model) != ""
+	if !authorized && !short {
+		return nil, errors.New("the user's latest message does not authorize " + agent + " " + model + "." + none)
 	}
 	if !agentIsInstalled(agent) {
 		return nil, errors.New(agent + " is not installed on this computer." + none)
 	}
-	if why := s.meteredWhy(agent); why != "" {
-		return nil, errors.New(why + none)
+	if agent != "agy" {
+		if why := s.meteredWhy(agent); why != "" {
+			return nil, errors.New(why + none)
+		}
 	}
 	if model == "" {
 		if model = agentCurrentModel(s, agent); model == "" {
 			return nil, errors.New("the model " + agent + " would start on can't be told; ask the user to name one." + none)
 		}
 	}
-	id, listed := agentKnownModel(s, agent, model)
-	if !listed {
+	list := agentModels(s, agent)
+	if len(list) == 0 {
 		return nil, errors.New("the models of the " + agent + " account can't be listed, so " + model + " can't be checked." + none)
+	}
+	id := ""
+	current := ""
+	if short {
+		current = agentCurrentModel(s, agent)
+	}
+	for _, candidate := range list {
+		if short && localworker.InFamily(candidate.ID, model) {
+			if localworker.ExactModel(text, candidate.ID) {
+				id, authorized = candidate.ID, true
+				break
+			}
+			if id == "" || candidate.ID == current {
+				id = candidate.ID
+			}
+		}
+		if strings.EqualFold(candidate.ID, model) && (!short || authorized) {
+			id = candidate.ID
+			break
+		}
+	}
+	if !authorized {
+		return nil, errors.New("the user's latest message does not authorize " + agent + " " + model + ". Specify the exact model requested." + none)
 	}
 	if id == "" {
 		return nil, errors.New(agent + " has no model named " + model + " on this account." + none)
+	}
+	if agent == "agy" {
+		if why := agyQuotaWhy(ctx, id); why != "" {
+			return nil, errors.New(why + none)
+		}
 	}
 	args := []string{"--model", id}
 	return &herdr.WorkerPlan{
 		Agent: agent, Args: args, TimeoutMs: timeout, Note: agent + " " + id + ", as the user asked, for this job only",
 		Verify: func(argv []string) error {
 			n := 0
-			for i, a := range argv {
+			for _, a := range argv {
 				if a == "--fallback-model" || strings.HasPrefix(a, "--fallback-model=") {
 					return errors.New("it has a fallback model")
 				}
-				if a == "--model" && i+1 < len(argv) && argv[i+1] == id {
+				flag, _, _ := strings.Cut(a, "=")
+				if flag == "--model" || flag == "-m" {
 					n++
 				}
 			}
@@ -356,6 +436,37 @@ func (s *Server) overridePlan(req herdr.WorkerRequest, agentNamed, modelNamed bo
 			return nil
 		},
 	}, nil
+}
+
+// Antigravity reports separate subscription windows for Gemini and
+// third-party models. Never start on exhausted or unverifiable quota.
+func agyQuotaWhy(ctx context.Context, id string) string {
+	group := "Gemini Models"
+	switch strings.Split(id, "-")[0] {
+	case "gemini":
+	case "claude", "gpt":
+		group = "Claude and GPT models"
+	default:
+		return "cannot identify the Antigravity quota for " + id + "."
+	}
+	windows, err := agyUsage(ctx)
+	if err != nil {
+		return "cannot verify Antigravity quota for " + id + ": " + err.Error()
+	}
+	found := false
+	for _, w := range windows {
+		if !strings.EqualFold(w.Group, group) {
+			continue
+		}
+		found = true
+		if w.Remaining <= 0 {
+			return "Antigravity " + w.Window + " quota for " + id + " is exhausted."
+		}
+	}
+	if !found {
+		return "no Antigravity quota reported for " + id + "."
+	}
+	return ""
 }
 
 // readHome reads a file of the user's home; tests replace it.
@@ -578,6 +689,14 @@ func (s *Server) herdrCallerGuard(w http.ResponseWriter, r *http.Request) (http.
 	if t, _ := body["thread_id"].(string); t != "" && strings.TrimSpace(t) != thread && (path == "task" || path == "follow") {
 		return refuse("a conversation can hand over and follow work only for itself")
 	}
+	if path == "task" {
+		if body == nil {
+			return refuse("invalid task body")
+		}
+		body["thread_id"] = thread
+		raw, _ := json.Marshal(body)
+		r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(raw)), int64(len(raw))
+	}
 	if b.Default {
 		return w, r, false
 	}
@@ -592,9 +711,6 @@ func (s *Server) herdrCallerGuard(w http.ResponseWriter, r *http.Request) (http.
 			return w, r, false
 		}
 	case "task":
-		body["thread_id"] = thread
-		raw, _ := json.Marshal(body)
-		r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(raw)), int64(len(raw))
 		if p, _ := body["pane"].(string); p == "" {
 			return w, r, false
 		}

@@ -147,16 +147,11 @@ func (h *hubSession) closeUnverified(pane string, why error) {
 	}
 }
 
-// KnownModel is an agent's model by its exact id or name, from the list its
-// own account offers; listed is false when there is no list to check.
-func (s *Service) KnownModel(agent, model string) (id string, listed bool) {
-	list := s.effortModels(agent, liveConfigRoots(""))
-	for _, m := range list {
-		if strings.EqualFold(m.ID, model) {
-			return m.ID, true
-		}
-	}
-	return "", len(list) > 0
+// WorkerModels returns the agent's picker in preference order, including
+// CLI-listed models even on a cold start.
+func (s *Service) WorkerModels(agent string) []AgentModel {
+	list, _ := s.agentModels(agent, liveConfigRoots(""), false)
+	return list
 }
 
 // CurrentModel is the model an agent starts on by its own settings.

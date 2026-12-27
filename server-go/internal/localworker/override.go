@@ -90,11 +90,85 @@ func NamesAgent(text, agent string) bool {
 // NamesModel is whether the user's words ask for a model by its id, with or
 // without the provider in front.
 func NamesModel(text, model string) bool {
-	if names(text, model) {
+	if i := strings.LastIndexByte(model, ':'); i >= 0 {
+		model = model[i+1:]
+	}
+	if FamilyAgent(model) == "" && names(text, model) {
 		return true
 	}
-	if i := strings.LastIndexByte(model, ':'); i >= 0 {
-		return names(text, model[i+1:])
+	// Only a bare family authorizes a different spelling. A version or
+	// effort in the request must match the full model.
+	for _, f := range words(model) {
+		if FamilyAgent(f) == "" || !names(text, f) {
+			continue
+		}
+		t := words(text)
+		for i, w := range t {
+			if w != f {
+				continue
+			}
+			if i > 0 && unicode.IsDigit(rune(t[i-1][0])) {
+				return false
+			}
+			if i+1 < len(t) {
+				switch t[i+1] {
+				case "low", "medium", "high", "xhigh", "max":
+					return false
+				}
+				if unicode.IsDigit(rune(t[i+1][0])) {
+					return false
+				}
+			}
+		}
+		return true
 	}
 	return false
+}
+
+// families maps a shorthand to its native CLI. Model IDs and versions
+// always come from that account's picker.
+var families = map[string]string{
+	"neon": "agy", "carbon": "agy", "helium": "agy", "hydrogen": "agy",
+	"astra": "codex", "sol": "codex", "luna": "codex", "terra": "codex",
+	"sonnet": "claude", "opus": "claude", "haiku": "claude", "fable": "claude",
+}
+
+func FamilyAgent(name string) string { return families[strings.ToLower(name)] }
+
+func ModelAgent(id string) string {
+	if a := FamilyAgent(id); a != "" {
+		return a
+	}
+	switch strings.Split(strings.ToLower(id), "-")[0] {
+	case "gemini":
+		return "agy"
+	case "gpt":
+		return "codex"
+	case "claude":
+		return "claude"
+	}
+	return ""
+}
+
+// NamedFamily is for agent-only requests. Never guess between two choices.
+func NamedFamily(text string) (string, bool) {
+	found := ""
+	for f := range families {
+		if names(text, f) {
+			if found != "" {
+				return "", false
+			}
+			found = f
+		}
+	}
+	return found, true
+}
+
+// ExactModel excludes a family shorthand in a versioned request.
+func ExactModel(text, id string) bool {
+	return FamilyAgent(id) == "" && names(text, id)
+}
+
+func InFamily(id, family string) bool {
+	return FamilyAgent(family) != "" && names(id, family)
 }
