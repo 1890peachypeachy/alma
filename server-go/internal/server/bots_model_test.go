@@ -19,6 +19,7 @@ import (
 	"github.com/yetone/alma/server-go/internal/providers"
 	"github.com/yetone/alma/server-go/internal/routetest"
 	"github.com/yetone/alma/server-go/internal/toolgen"
+	"github.com/yetone/alma/server-go/internal/toolmodel"
 )
 
 // TestQualifyBotModel: a bot model saved by its bare id runs on the
@@ -76,10 +77,13 @@ type consultModelRig struct {
 	s      *Server
 	gen    *toolgen.Service
 	target *bots.BotProfile
+	db     *sql.DB
 	dir    string
 
 	mu     sync.Mutex
 	bodies []string
+	status int
+	body   string
 }
 
 func newConsultModelRig(t *testing.T, policy string) *consultModelRig {
@@ -94,14 +98,21 @@ func newConsultModelRig(t *testing.T, policy string) *consultModelRig {
 	reg := bots.NewRegistry(func() *sql.DB { return db }, dir)
 	s := &Server{db: db, Bots: &bots.Orchestrator{Registry: reg}}
 
-	r := &consultModelRig{dir: dir}
+	r := &consultModelRig{
+		dir:    dir,
+		db:     db,
+		status: http.StatusOK,
+		body:   `{"id":"c1","object":"chat.completion","created":1,"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"answer"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`,
+	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		b, _ := io.ReadAll(req.Body)
 		r.mu.Lock()
 		r.bodies = append(r.bodies, string(b))
+		status, body := r.status, r.body
 		r.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"id":"c1","object":"chat.completion","created":1,"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"answer"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`)
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body)
 	}))
 	t.Cleanup(srv.Close)
 
@@ -125,6 +136,22 @@ func newConsultModelRig(t *testing.T, policy string) *consultModelRig {
 		}},
 	}
 	return r
+}
+
+func (r *consultModelRig) setModel(model string) {
+	if model == "" {
+		r.target.Model = nil
+		return
+	}
+	m := model
+	r.target.Model = &m
+}
+
+func (r *consultModelRig) setResponse(status int, body string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.status = status
+	r.body = body
 }
 
 func (r *consultModelRig) request(t *testing.T) chatRequest {
@@ -210,5 +237,83 @@ func TestConsultBotMalformedPolicySkipsGBrain(t *testing.T) {
 	req := r.request(t)
 	if strings.Contains(req.system(), "GBrain") || strings.Contains(req.user(), "GBrain recall") {
 		t.Fatalf("malformed policy still used GBrain:\nsystem:\n%s\nuser:\n%s", req.system(), req.user())
+	}
+}
+
+func TestConsultBotTimeout(t *testing.T) {
+	r := newConsultModelRig(t, `{"enabled":true,"provider":"p","baseUrl":"http://h/v1","isolated":["freud"]}`)
+	if consultTimeout != 120*time.Second {
+		t.Fatalf("consultTimeout = %s, want 120s", consultTimeout)
+	}
+	if got := toolmodel.CallTimeout(r.db, consultTimeout); got != 120*time.Second {
+		t.Fatalf("CallTimeout with no setting = %s, want 120s", got)
+	}
+	mustExec(t, r.db, `INSERT OR REPLACE INTO app_settings (id, settings_data, created_at, updated_at) VALUES ('default', ?, '', '')`, `{"network":{"toolModelTimeout":90000}}`)
+	if got := toolmodel.CallTimeout(r.db, consultTimeout); got != 90*time.Second {
+		t.Fatalf("CallTimeout with user setting = %s, want 90s", got)
+	}
+}
+
+func TestConsultBotFailureMessages(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, r *consultModelRig)
+		want  string
+	}{
+		{
+			name: "no model resolved",
+			setup: func(t *testing.T, r *consultModelRig) {
+				toolmodel.SetPluginsEmpty(func() bool { return true })
+				t.Cleanup(func() { toolmodel.SetPluginsEmpty(nil) })
+				r.setModel("")
+				mustExec(t, r.db, `DELETE FROM providers`)
+				mustExec(t, r.db, `DELETE FROM app_settings`)
+			},
+			want: "bot consultation failed (no model resolved)",
+		},
+		{
+			name: "deferred to Node",
+			setup: func(t *testing.T, r *consultModelRig) {
+				r.setModel("plugin:p:x:m")
+			},
+			want: "bot consultation failed (deferred to Node)",
+		},
+		{
+			name: "model unavailable",
+			setup: func(t *testing.T, r *consultModelRig) {
+				r.setModel("missing:m")
+			},
+			want: "bot consultation failed (model unavailable)",
+		},
+		{
+			name: "generation error",
+			setup: func(t *testing.T, r *consultModelRig) {
+				r.setResponse(http.StatusInternalServerError, `{"error":{"message":"boom"}}`)
+			},
+			want: "boom",
+		},
+		{
+			name: "empty response",
+			setup: func(t *testing.T, r *consultModelRig) {
+				r.setResponse(http.StatusOK, `{"id":"c1","object":"chat.completion","created":1,"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":""},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`)
+			},
+			want: "bot consultation failed (empty response)",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newConsultModelRig(t, `{"enabled":true,"provider":"p","baseUrl":"http://h/v1","isolated":["freud"]}`)
+			tc.setup(t, r)
+			_, err := r.s.consultBot(context.Background(), r.gen, r.target, "hello", "tester")
+			if err == nil {
+				t.Fatal("expected an error")
+			}
+			if tc.name == "generation error" {
+				if !strings.HasPrefix(err.Error(), "bot consultation failed (") || !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("error = %q, want prefix and %q", err, tc.want)
+				}
+			} else if err.Error() != tc.want {
+				t.Fatalf("error = %q, want %q", err, tc.want)
+			}
+		})
 	}
 }

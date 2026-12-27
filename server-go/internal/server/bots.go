@@ -21,6 +21,7 @@ import (
 	"github.com/yetone/alma/server-go/internal/cron"
 	"github.com/yetone/alma/server-go/internal/cronops"
 	"github.com/yetone/alma/server-go/internal/dbrow"
+	"github.com/yetone/alma/server-go/internal/embeddings"
 	"github.com/yetone/alma/server-go/internal/gbraincore"
 	"github.com/yetone/alma/server-go/internal/jsonx"
 	"github.com/yetone/alma/server-go/internal/msgtree"
@@ -29,6 +30,7 @@ import (
 	"github.com/yetone/alma/server-go/internal/store"
 	"github.com/yetone/alma/server-go/internal/threadshttp"
 	"github.com/yetone/alma/server-go/internal/toolgen"
+	"github.com/yetone/alma/server-go/internal/toolmodel"
 	"github.com/yetone/alma/server-go/internal/turnprep"
 	"github.com/yetone/alma/server-go/internal/xmas"
 )
@@ -389,6 +391,35 @@ func (s *Server) defaultModelForBots(ctx context.Context) string {
 	return ""
 }
 
+const consultTimeout = 120 * time.Second
+
+func consultBotModel(target *bots.BotProfile, db *sql.DB) string {
+	if target.Model != nil {
+		return *target.Model
+	}
+	if db == nil {
+		return ""
+	}
+	res, err := toolmodel.Resolve(db, false)
+	if err != nil {
+		return ""
+	}
+	model, _ := res.Val("model").(string)
+	return model
+}
+
+func consultEmptyResponseReason(ctx context.Context, gen *toolgen.Service, model string) string {
+	pid, mid, ok := embeddings.ParseModelString(model)
+	if !ok {
+		return "model unavailable"
+	}
+	lm, err := gen.Model(ctx, pid, mid, toolgen.Usage{})
+	if err != nil || lm == nil {
+		return "model unavailable"
+	}
+	return "empty response"
+}
+
 func (s *Server) consultBot(ctx context.Context, gen *toolgen.Service, target *bots.BotProfile, question, callerLabel string) (string, error) {
 	if target == nil {
 		return "", fmt.Errorf("bot not found")
@@ -410,19 +441,30 @@ func (s *Server) consultBot(ctx context.Context, gen *toolgen.Service, target *b
 		}
 	}
 	sysLines = append(sysLines, "\nAnswer concisely, directly, and in character. Match the question's language.")
-	model := ""
-	if target.Model != nil {
-		model = *target.Model
-	}
+	model := consultBotModel(target, s.DB())
 	prompt := fmt.Sprintf("Question from %s:\n%s", callerLabel, question)
 	if gbrainOK {
 		if recall := brain.Recall(ctx, question, gbraincore.RecallLimit); recall != "" {
 			prompt += "\n\n--- GBrain recall (top matches; ground your answer in these) ---\n" + recall
 		}
 	}
-	text, ok, _ := genSmallText(ctx, gen, s.DB, strings.Join(sysLines, "\n"), prompt, model, "[Bots] consult model failed")
-	if !ok || strings.TrimSpace(text) == "" {
-		return "", fmt.Errorf("bot consultation failed (no configured model or empty response)")
+	text, inGo, err := genToolText(ctx, gen, s.DB, strings.Join(sysLines, "\n"), prompt, model, toolmodel.CallTimeout(s.DB(), consultTimeout))
+	if err != nil {
+		log.Printf("[Bots] consult model failed: %v", err)
+		return "", fmt.Errorf("bot consultation failed (%v)", err)
+	}
+	if !inGo {
+		log.Printf("[Bots] consult model failed: deferred to Node")
+		return "", fmt.Errorf("bot consultation failed (deferred to Node)")
+	}
+	if model == "" {
+		log.Printf("[Bots] consult model failed: no model resolved")
+		return "", fmt.Errorf("bot consultation failed (no model resolved)")
+	}
+	if strings.TrimSpace(text) == "" {
+		reason := consultEmptyResponseReason(ctx, gen, model)
+		log.Printf("[Bots] consult model failed: %s", reason)
+		return "", fmt.Errorf("bot consultation failed (%s)", reason)
 	}
 	return strings.TrimSpace(text), nil
 }
