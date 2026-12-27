@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/yetone/alma/server-go/internal/bots"
+	"github.com/yetone/alma/server-go/internal/localworker"
 )
 
 // A proactive bot checks in the way the personal agent does: a routine of
@@ -25,6 +26,19 @@ var botCheckInPrompt = strings.Join([]string{
 	"If there is something genuinely worth saying — a reminder at the right moment, a follow-up, a heads-up, a result — text them about it in one or two short sentences, in the language you two use, in your own voice.",
 	"Do not text if there is nothing specific to say, if you already texted them in the last few hours and they have not replied, or if it would just be a greeting or small talk. In that case reply exactly \"(no output)\".",
 }, "\n")
+
+// botCheckInText is the check-in a bot gets: where GBrain is the only durable
+// memory (orchestration.json) it isn't sent to its MEMORY.md.
+func botCheckInText(b *bots.BotProfile) string {
+	who := localworker.Bot{ID: b.ID, Slug: b.Slug, Default: b.IsDefault}
+	c, err := localworker.Load()
+	if err != nil || !c.Covers(who) || !c.GBrainMemory {
+		return botCheckInPrompt
+	}
+	return strings.Replace(botCheckInPrompt,
+		"- your own memory: MEMORY.md and today's note (`alma bot memory <your slug> show`), and HEARTBEAT.md in the same folder if you keep one — it lists what to check on each wake-up;",
+		"- your durable memory, GBrain, as far as you may read it, and HEARTBEAT.md next to your SOUL.md if you keep one — it lists what to check on each wake-up;", 1)
+}
 
 // botCheckInWanted: the bot keeps a check-in routine.
 func botCheckInWanted(b *bots.BotProfile) bool {
@@ -48,7 +62,7 @@ func (s *Server) syncBotCheckIns(ctx context.Context) {
 		}
 		prompt := ""
 		if botCheckInWanted(b) {
-			prompt = botCheckInPrompt
+			prompt = botCheckInText(b)
 		}
 		if s.Cron.SyncBotCheckIn(b.ID, botCheckInSchedule, prompt) {
 			log.Printf("[bots] check-in routine of %s synced (proactive=%v)", b.ID, prompt != "")

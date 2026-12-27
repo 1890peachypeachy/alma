@@ -332,3 +332,13 @@ func TestWhoIsToldOfAStop(t *testing.T) {
 		t.Error("a run got the supervisor's instructions")
 	}
 }
+
+func TestCheckInFollowsTheMemoryPolicy(t *testing.T) {
+	r := newDelegRig(t, `["sila"]`)
+	if got := botCheckInText(r.bot["sila"]); strings.Contains(got, "MEMORY.md") || !strings.Contains(got, "GBrain") {
+		t.Fatal(got)
+	}
+	if got := botCheckInText(r.bot["momo"]); got != botCheckInPrompt {
+		t.Fatal(got)
+	}
+}
