@@ -145,6 +145,14 @@ var agentInfraComms = map[string]bool{
 	"conhost": true, "conhost.exe": true, "openconsole": true, "openconsole.exe": true,
 }
 
+// alwaysInfraComms are dedicated agent/MCP runtime helpers that are never user
+// background jobs, even when spawned in their own process group.
+var alwaysInfraComms = map[string]bool{
+	"codex-code-mode-host": true, "node_repl": true,
+	"cua-driver": true, "cua": true, "cua-spaces": true,
+	"gbrain": true, "gbrain-hook": true,
+}
+
 func isAgentInfraComm(baseLower string) bool {
 	return agentInfraComms[baseLower] || strings.HasPrefix(baseLower, "language_server_")
 }
@@ -252,10 +260,13 @@ func backgroundProcessesWithCmdLine(goos string, agentPid int, baseline map[int]
 			}
 		} else {
 			base := baseNameCrossPlatform(p.Comm)
+			baseLower := strings.ToLower(base)
 			switch {
+			case baseLower == "" || alwaysInfraComms[baseLower]:
+				isBg = false
 			case IsCommandRoot(p.Comm) || leadsOwnGroup(p) || inDifferentGroup(p):
 				isBg = true
-			case base == "" || isAgentInfraComm(strings.ToLower(base)):
+			case isAgentInfraComm(baseLower):
 				isBg = false
 			default:
 				isBg = true

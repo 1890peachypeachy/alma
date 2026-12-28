@@ -26,6 +26,9 @@ const (
 	// AcpMinIdleForCap: the cap never takes an agent idle this briefly (its
 	// first prompt may still be starting — an npx cold start takes 90s).
 	AcpMinIdleForCap  = 2 * time.Minute
+	// AcpMaxDeferIdle: hard cap on deferring idle reap due to lingering child
+	// processes (e.g. MCP servers or orphaned shells) so sessions cannot leak forever.
+	AcpMaxDeferIdle   = 1 * time.Hour
 	acpReapInterval   = time.Minute
 	acpSessionKeySepr = ":"
 )
@@ -744,11 +747,15 @@ func (m *Manager) ReapIdle(now time.Time) []string {
 				if base := e.s.sessionBaselineOf(); base != nil {
 					if bg := BackgroundProcesses(m.d.Host.GOOS, pid, base, table); len(bg) > 0 {
 						idleFor := now.Sub(e.last)
-						if idleFor >= ttl || (len(idle)-i > maxIdle && idleFor >= AcpMinIdleForCap) {
-							m.d.Log("[ACP] Deferring idle reap of %s (idle %ds): %d background process(es) still running (%s)",
-								e.s.Key, int(idleFor.Round(time.Second)/time.Second), len(bg), formatBackgroundProcesses(bg))
+						if idleFor < AcpMaxDeferIdle {
+							if idleFor >= ttl || (len(idle)-i > maxIdle && idleFor >= AcpMinIdleForCap) {
+								m.d.Log("[ACP] Deferring idle reap of %s (idle %ds): %d background process(es) still running (%s)",
+									e.s.Key, int(idleFor.Round(time.Second)/time.Second), len(bg), formatBackgroundProcesses(bg))
+							}
+							continue
 						}
-						continue
+						m.d.Log("[ACP] Reaping %s after max defer (%ds idle despite %d lingering child process(es): %s)",
+							e.s.Key, int(idleFor.Round(time.Second)/time.Second), len(bg), formatBackgroundProcesses(bg))
 					}
 				}
 			}
