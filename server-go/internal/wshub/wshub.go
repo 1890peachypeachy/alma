@@ -158,9 +158,49 @@ type Channel struct {
 	connected chan struct{}    // closed while the upstream is connected
 	up        bool
 	upConn    *websocket.Conn
+	upWr      *upWriter
 	// everUp: the upstream has connected once; handoverDown: AwaitHandover
 	// gave up once.
 	everUp, handoverDown atomic.Bool
+}
+
+type upWriteReq struct {
+	msg []byte
+	res chan error
+}
+
+type upWriter struct {
+	ch     chan upWriteReq
+	done   chan struct{}
+	cancel context.CancelFunc
+}
+
+func startUpWriter(parent context.Context, conn *websocket.Conn) *upWriter {
+	wctx, cancel := context.WithCancel(parent)
+	w := &upWriter{
+		ch:     make(chan upWriteReq),
+		done:   make(chan struct{}),
+		cancel: cancel,
+	}
+	go func() {
+		for {
+			select {
+			case <-w.done:
+				return
+			case req := <-w.ch:
+				req.res <- conn.Write(wctx, websocket.MessageText, req.msg)
+			}
+		}
+	}()
+	return w
+}
+
+func (w *upWriter) stop() {
+	if w == nil {
+		return
+	}
+	w.cancel()
+	close(w.done)
 }
 
 func (ch *Channel) init() {
@@ -212,15 +252,33 @@ func (ch *Channel) CloseAll(code websocket.StatusCode, reason string) {
 var ErrUpstreamDown = errors.New("wshub: upstream is not connected")
 
 // SendUpstream writes a text message to the upstream connection. Writes
-// are ordered per caller (coder/websocket serializes concurrent writes).
+// are serialized through the connection's dedicated writer goroutine using
+// the upstream lifecycle context so a caller's canceled or expired ctx can
+// never poison and close the shared WebSocket in coder/websocket.
 func (ch *Channel) SendUpstream(ctx context.Context, msg []byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	ch.mu.Lock()
-	conn := ch.upConn
+	w := ch.upWr
 	ch.mu.Unlock()
-	if conn == nil {
+	if w == nil {
 		return ErrUpstreamDown
 	}
-	return conn.Write(ctx, websocket.MessageText, msg)
+	req := upWriteReq{msg: msg, res: make(chan error, 1)}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-w.done:
+		return ErrUpstreamDown
+	case w.ch <- req:
+	}
+	select {
+	case err := <-req.res:
+		return err
+	case <-w.done:
+		return ErrUpstreamDown
+	}
 }
 
 // Clients counts the connected clients.
@@ -280,11 +338,18 @@ func (ch *Channel) WaitUpstream(ctx context.Context) error {
 	}
 }
 
-func (ch *Channel) setUp(up bool, conn *websocket.Conn) {
+func (ch *Channel) setUp(up bool, conn *websocket.Conn, upCtx context.Context) {
 	ch.mu.Lock()
 	defer ch.mu.Unlock()
 	ch.init()
+	if ch.upWr != nil {
+		ch.upWr.stop()
+		ch.upWr = nil
+	}
 	ch.upConn = conn
+	if up && conn != nil {
+		ch.upWr = startUpWriter(upCtx, conn)
+	}
 	if up == ch.up {
 		return
 	}
@@ -435,13 +500,15 @@ func (ch *Channel) RunUpstream(ctx context.Context) {
 		if ch.OnUpstreamUp != nil {
 			ch.OnUpstreamUp()
 		}
-		ch.setUp(true, conn)
+		pumpCtx, pumpCancel := context.WithCancel(ctx)
+		ch.setUp(true, conn, pumpCtx)
 		if connectedBefore && ch.OnUpstreamReconnect != nil {
 			ch.OnUpstreamReconnect()
 		}
 		connectedBefore = true
-		err = ch.pump(ctx, conn)
-		ch.setUp(false, nil)
+		err = ch.pump(pumpCtx, conn)
+		pumpCancel()
+		ch.setUp(false, nil, nil)
 		if ch.OnUpstreamDown != nil {
 			ch.OnUpstreamDown()
 		}

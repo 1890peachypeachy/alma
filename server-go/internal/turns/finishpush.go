@@ -10,6 +10,7 @@ package turns
 
 import (
 	"context"
+	"errors"
 	"os"
 
 	"github.com/yetone/alma/server-go/internal/nodebridge"
@@ -42,6 +43,11 @@ func (t *turn) turnFinish(ctx context.Context, req nodebridge.TurnFinishRequest)
 	}
 	var out nodebridge.TurnFinishResponse
 	if err := t.r.PushCall(ctx, "finish", req, &out); err != nil {
+		if errors.Is(err, nodebridge.ErrNotPushed) {
+			resp, herr := t.bridge().TurnFinish(ctx, req)
+			shadow.check(herr)
+			return resp, herr
+		}
 		return nil, err
 	}
 	shadow.check(nil)
@@ -61,6 +67,9 @@ func (t *turn) turnEndState(ctx context.Context, req nodebridge.TurnEndStateRequ
 	}
 	var out nodebridge.TurnEndStateResponse
 	if err := t.r.PushCall(ctx, "end-state", req, &out); err != nil {
+		if errors.Is(err, nodebridge.ErrNotPushed) {
+			return t.r.Bridge.(endStater).TurnEndState(ctx, req)
+		}
 		return nil, err
 	}
 	return &out, nil
